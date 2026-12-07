@@ -82,6 +82,7 @@ export class PlayerRedemptionApp extends HandlebarsApplicationMixin(ApplicationV
     const after = balance - cost;
     const allowDebt = SettingsService.get().allowNegativeBalance;
     const allowed = valid && (allowDebt || after >= 0);
+    const gmApproval = valid && PlayerRedemptionService.benefits().find(row => row.id === benefit.id)?.delivery?.documents?.length > 0 && benefit.delivery?.target !== "self";
     const setText = (selector, text) => { const el = root.querySelector(selector); if (el) el.textContent = text; };
     setText("[data-benefit-name]", valid ? benefit.name : "Choose a benefit");
     setText("[data-benefit-description]", valid ? benefit.description : "The configured effect will be displayed here.");
@@ -93,6 +94,8 @@ export class PlayerRedemptionApp extends HandlebarsApplicationMixin(ApplicationV
       warning.hidden = !valid || after >= 0;
       warning.textContent = allowDebt ? `Warning: this redemption creates ${Math.abs(after)} points of debt.` : "Insufficient points to redeem this benefit.";
     }
+    const approvalNote = root.querySelector("[data-gm-approval-note]");
+    if (approvalNote) approvalNote.hidden = !gmApproval;
     const button = root.querySelector('[data-action="confirm-redeem"]');
     if (button) button.disabled = this._busy || !allowed;
     const select = root.querySelector('[name="benefit"]');
@@ -113,9 +116,10 @@ export class PlayerRedemptionApp extends HandlebarsApplicationMixin(ApplicationV
     const after = balance - benefit.cost;
     if (after < 0 && !SettingsService.get().allowNegativeBalance) return ui.notifications.warn("Insufficient points.");
     const hiddenFromPlayers = this.hideRedemption === true;
+    const gmApproval = Boolean(benefit.delivery?.documents?.length && benefit.delivery.target !== "self");
     const accepted = await confirmDialog({
       title: "Confirm Benefit Redemption",
-      content: `<p><strong>${htmlEscape(actor.name)}</strong> will redeem <strong>${htmlEscape(benefit.name)}</strong> for ${benefit.cost} Points.</p><p>${htmlEscape(benefit.description)}</p><p>Balance: ${balance} → <strong>${after}</strong></p>${after < 0 ? `<p class="pr-debt-warning">This creates a debt of ${Math.abs(after)} Points.</p>` : ""}${hiddenFromPlayers ? `<p><i class="fa-solid fa-lock" aria-hidden="true"></i> This redemption will be visible only to you and the GMs in Chat.</p>` : ""}`,
+      content: `<p><strong>${htmlEscape(actor.name)}</strong> will redeem <strong>${htmlEscape(benefit.name)}</strong> for ${benefit.cost} Points.</p><p>${htmlEscape(benefit.description)}</p><p>Balance: ${balance} → <strong>${after}</strong></p>${after < 0 ? `<p class="pr-debt-warning">This creates a debt of ${Math.abs(after)} Points.</p>` : ""}${hiddenFromPlayers ? `<p><i class="fa-solid fa-lock" aria-hidden="true"></i> This redemption will be visible only to you and the GMs in Chat.</p>` : ""}${gmApproval ? "<p><strong>GM Approval required:</strong> the GM decides who receives this reward. No points are charged until approval; recipient identities stay private.</p>" : ""}`,
       yes: "Confirm Redemption", danger: after < 0
     });
     if (!accepted) return;

@@ -19,14 +19,32 @@
   <main class="pr-settings-body">
     <section data-settings-panel="general">
       <div class="pr-section-header"><div><h2>General</h2><p>The Actor folder is only a live participant filter. Changing it never moves, resets, or deletes points.</p></div></div>
-      <div class="pr-settings-card">
+      <div class="pr-settings-card pr-eligibility-settings">
+        <h3>Eligible Characters</h3>
+        <p class="pr-setting-note">Controls participation only. Switching methods never moves or deletes points, ledgers or Primary Users.</p>
+        <div class="pr-eligibility-choices">
+          <label><input type="radio" name="eligibilityMode" value="manual" {{#if manualEligibility}}checked{{/if}}> Manual — select Player Characters</label>
+          <label><input type="radio" name="eligibilityMode" value="group" {{#if groupEligibility}}checked{{/if}}> D&amp;D5e Group Actor membership</label>
+          <label><input type="radio" name="eligibilityMode" value="folder" {{#if folderEligibility}}checked{{/if}}> Actor Folder (legacy)</label>
+        </div>
+        <div data-eligibility-panel="manual" hidden>
+          <div class="pr-eligibility-checklist">{{#each eligibleCharacters}}
+            <label><input type="checkbox" name="eligibleActor" value="{{id}}" {{#if selected}}checked{{/if}}> {{name}}</label>
+          {{/each}}</div>
+          <small>Select individual Player Characters. Other systems may expose owned Actors as candidates.</small>
+        </div>
+        <div data-eligibility-panel="group" hidden><label class="pr-field">Group Actor
+          <select name="eligibilityGroupActorId"><option value="">— Select Group Actor —</option>
+            {{#each groupActors}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
+          </select></label><small>Membership is read live. Supported Group Actors must expose their members.</small></div>
+        <div data-eligibility-panel="folder" hidden>
         <label class="pr-field">Player Actor Folder
           <select name="actorFolderId">
             <option value="">— Select Actor Folder —</option>
             {{#each actorFolders}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
           </select>
           <small>Actors directly inside this folder define the current players/candidates shown by the module.</small>
-        </label>
+        </label></div>
       </div>
 
       <div class="pr-settings-card">

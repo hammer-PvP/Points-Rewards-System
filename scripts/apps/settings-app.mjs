@@ -9,6 +9,8 @@ import {
   VOTE_TYPES
 } from "../constants.mjs";
 import { AccountService } from "../services/account-service.mjs";
+import { EligibilityService } from "../services/eligibility-service.mjs";
+import { RewardDeliveryService } from "../services/reward-delivery-service.mjs";
 import { SettingsService } from "../services/settings-service.mjs";
 import { ECOSYSTEM_EXPORT_TYPES, EcosystemTransferService } from "../services/ecosystem-transfer-service.mjs";
 import { BuiltInPresetsService } from "../services/built-in-presets-service.mjs";
@@ -51,6 +53,12 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
       .filter(folder => folder.type === "Actor")
       .sort((a, b) => a.name.localeCompare(b.name))
       .map(folder => ({ id: folder.id, name: folder.name, selected: folder.id === config.actorFolderId }));
+    const eligibleCharacters = EligibilityService.playerCharacters().map(actor => ({
+      id: actor.id, name: actor.name, selected: (config.eligibleActorIds ?? []).includes(actor.id)
+    }));
+    const groupActors = EligibilityService.groups().map(actor => ({
+      id: actor.id, name: actor.name, selected: actor.id === config.eligibilityGroupActorId
+    }));
     const playerUsers = game.users.filter(user => !user.isGM).sort((a, b) => a.name.localeCompare(b.name));
     const normalizationRows = AccountService.normalizationRows(config).map(row => {
       const options = playerUsers.map(user => ({ id: user.id, name: user.name, selected: user.id === row.primaryUserId }));
@@ -80,6 +88,11 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     return {
       config,
       actorFolders,
+      eligibleCharacters,
+      groupActors,
+      folderEligibility: config.eligibilityMode === "folder",
+      manualEligibility: config.eligibilityMode === "manual",
+      groupEligibility: config.eligibilityMode === "group",
       normalizationRows,
       votingProfiles,
       reasons: SettingsService.reasons(config),
@@ -140,6 +153,7 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
       this.#rowAction(button);
     });
     root.addEventListener("change", event => {
+      if (event.target.matches?.('[name="eligibilityMode"]')) this.#toggleEligibilityMode();
       if (event.target.matches?.('[name="questionType"]')) this.#syncQuestionType(event.target.closest('[data-config-row="question"]'));
     });
     root.addEventListener("input", event => {
@@ -151,6 +165,8 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
       if (event.target.closest?.("[data-question-list], [data-option-list]")) this.#renumberVotingRows();
     });
 
+    this.#toggleEligibilityMode();
+    this.#bindDeliveryDrops();
     this.#setTab(this.activeTab, { focus: false });
     this.#setVotingProfile(this.selectedProfileId, { focus: false });
     this.#renumberVotingRows();
@@ -280,6 +296,7 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     select.innerHTML = config.votingProfiles.map(profile => `<option value="${htmlEscape(profile.id)}">${htmlEscape(profile.name)}</option>`).join("");
     reasons.innerHTML = config.giveReasons.length ? config.giveReasons.map(row => this.#reasonRow({ ...row, virtual: false })).join("") : "";
     benefits.innerHTML = config.benefits.length ? config.benefits.map(row => this.#benefitRow({ ...row, virtual: false })).join("") : "";
+    this.#bindDeliveryDrops();
     if (!config.giveReasons.length) this.#addReason({ fallback: true });
     if (!config.benefits.length) this.#addBenefit({ fallback: true });
     this.#setVotingProfile(this.selectedProfileId, { focus: false });
@@ -378,6 +395,7 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
       id: fallback ? "default-benefit" : randomId("benefit"), name: fallback ? "Default" : "New Benefit",
       description: fallback ? "Default reward benefit." : "Describe what this benefit grants.", cost: 1, virtual: fallback
     }));
+    this.#bindDeliveryDrops();
   }
 
   #rowAction(button) {
@@ -386,6 +404,10 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     const action = button.dataset.rowAction;
     const list = row.parentElement;
     const type = row.dataset.configRow;
+    if (action === "remove-delivery-item") {
+      button.closest("[data-delivery-document]")?.remove();
+      return;
+    }
     if (action === "up" && row.previousElementSibling) list.insertBefore(row, row.previousElementSibling);
     if (action === "down" && row.nextElementSibling) list.insertBefore(row.nextElementSibling, row);
     if (action === "add-option" && type === "question") {
@@ -495,8 +517,62 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     return `<article class="pr-config-row" data-config-row="reason" data-id="${htmlEscape(row.id)}" data-virtual="${row.virtual ? "true" : "false"}"><label>Title<input name="reasonTitle" value="${htmlEscape(row.title)}" maxlength="80" required></label><label class="pr-grow">Description<input name="reasonDescription" value="${htmlEscape(row.description)}" maxlength="220"></label><label class="pr-points-field">Points<input name="reasonPoints" type="number" min="1" step="1" value="${Math.max(1, Number(row.points) || 1)}" required></label><div class="pr-row-actions"><button type="button" data-row-action="up" data-tooltip="Move up"><i class="fa-solid fa-arrow-up"></i></button><button type="button" data-row-action="down" data-tooltip="Move down"><i class="fa-solid fa-arrow-down"></i></button><button type="button" data-row-action="delete" data-tooltip="Delete reason"><i class="fa-solid fa-trash"></i></button></div></article>`;
   }
 
+  #deliveryDocumentRow(doc) {
+    return `<div class="pr-delivery-doc" data-delivery-document data-kind="${htmlEscape(doc.kind)}" data-uuid="${htmlEscape(doc.uuid)}"><i class="fa-solid ${doc.kind === "ActiveEffect" ? "fa-wand-magic-sparkles" : "fa-box"}"></i><span>${htmlEscape(doc.name)} <small>(${htmlEscape(doc.kind)})</small></span><button type="button" data-row-action="remove-delivery-item" data-tooltip="Remove reward source"><i class="fa-solid fa-xmark"></i></button></div>`;
+  }
+
   #benefitRow(row) {
-    return `<article class="pr-config-row" data-config-row="benefit" data-id="${htmlEscape(row.id)}" data-virtual="${row.virtual ? "true" : "false"}"><label>Name<input name="benefitName" value="${htmlEscape(row.name)}" maxlength="80" required></label><label class="pr-grow">Description<input name="benefitDescription" value="${htmlEscape(row.description)}" maxlength="260" required></label><label class="pr-points-field">Cost<input name="benefitCost" type="number" min="1" step="1" value="${Math.max(1, Number(row.cost) || 1)}" required></label><div class="pr-row-actions"><button type="button" data-row-action="up" data-tooltip="Move up"><i class="fa-solid fa-arrow-up"></i></button><button type="button" data-row-action="down" data-tooltip="Move down"><i class="fa-solid fa-arrow-down"></i></button><button type="button" data-row-action="delete" data-tooltip="Delete benefit"><i class="fa-solid fa-trash"></i></button></div></article>`;
+    const d = RewardDeliveryService.normalize(row.delivery);
+    const sel = (value, current) => value === current ? "selected" : "";
+    const documents = d.documents.map(doc => this.#deliveryDocumentRow(doc)).join("");
+    const units = [["days", 86400], ["hours", 3600], ["minutes", 60], ["seconds", 1]];
+    const unit = units.find(([,size]) => d.seconds && d.seconds % size === 0)?.[0] ?? "days";
+    const multiplier = units.find(([name]) => name === unit)[1];
+    const amount = d.seconds ? d.seconds / multiplier : 2;
+    return `<article class="pr-config-row pr-benefit-row" data-config-row="benefit" data-id="${htmlEscape(row.id)}" data-virtual="${row.virtual ? "true" : "false"}">
+      <div class="pr-benefit-fields"><label>Name<input name="benefitName" value="${htmlEscape(row.name)}" maxlength="80" required></label><label class="pr-grow">Description<input name="benefitDescription" value="${htmlEscape(row.description)}" maxlength="260" required></label><label class="pr-points-field">Cost<input name="benefitCost" type="number" min="1" step="1" value="${Math.max(1, Number(row.cost) || 1)}" required></label><div class="pr-row-actions"><button type="button" data-row-action="up" data-tooltip="Move up"><i class="fa-solid fa-arrow-up"></i></button><button type="button" data-row-action="down" data-tooltip="Move down"><i class="fa-solid fa-arrow-down"></i></button><button type="button" data-row-action="delete" data-tooltip="Delete benefit"><i class="fa-solid fa-trash"></i></button></div></div>
+      <div class="pr-delivery-editor"><strong><i class="fa-solid fa-box-open"></i> Reward Delivery (optional)</strong><p>Drag one or more Items / Features / Active Effects from the World or Compendiums. Leave empty to keep informational redemption.</p>
+      <div class="pr-delivery-drop" data-delivery-drop>Drop Item or Active Effect here <small>World / Compendium document</small></div>
+      <div class="pr-delivery-documents" data-delivery-documents>${documents}</div>
+      <div class="pr-delivery-options"><label>Recipient<select name="deliveryTarget"><option value="self" ${sel("self",d.target)}>Redeeming Character</option><option value="group" ${sel("group",d.target)}>Multiple Actors (GM approves)</option><option value="group-inventory" ${sel("group-inventory",d.target)}>Group Actor Inventory (GM approves)</option></select></label>
+      <label>Duration<select name="deliveryDuration"><option value="permanent" ${sel("permanent",d.duration)}>Permanent</option><option value="temporary" ${sel("temporary",d.duration)}>Temporary — in-game time</option></select></label>
+      <label>Length<input name="deliveryLength" type="number" min="1" step="1" value="${amount}"></label>
+      <label>Unit<select name="deliveryUnit">${units.map(([name]) => `<option value="${name}" ${sel(name,unit)}>${name[0].toUpperCase()+name.slice(1)}</option>`).join("")}</select></label></div></div>
+    </article>`;
+  }
+
+  #toggleEligibilityMode() {
+    const root = this.element;
+    const mode = root?.querySelector('[name="eligibilityMode"]:checked')?.value ?? "folder";
+    root?.querySelectorAll('[data-eligibility-panel]').forEach(panel => { panel.hidden = panel.dataset.eligibilityPanel !== mode; });
+  }
+
+  #bindDeliveryDrops() {
+    const root = this.element;
+    root.querySelectorAll('[data-delivery-drop]').forEach(target => {
+      if (target.dataset.prBound === "true") return;
+      target.dataset.prBound = "true";
+      target.addEventListener("dragover", event => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; target.classList.add("drag-over"); });
+      target.addEventListener("dragleave", () => target.classList.remove("drag-over"));
+      target.addEventListener("drop", event => void this.#handleDeliveryDrop(event, target));
+    });
+  }
+
+  async #handleDeliveryDrop(event, target) {
+    event.preventDefault();
+    target.classList.remove("drag-over");
+    try {
+      const payload = globalThis.TextEditor?.getDragEventData?.(event)
+        ?? JSON.parse(event.dataTransfer?.getData("text/plain") ?? "{}");
+      const uuid = String(payload?.uuid ?? (payload?.type && payload?.id ? `${payload.type}.${payload.id}` : ""));
+      if (!uuid) throw new Error("Drop a World Item, Feature, or Active Effect, or a document from a Compendium.");
+      const doc = await fromUuid(uuid);
+      if (!["Item", "ActiveEffect"].includes(doc?.documentName)) throw new Error("Only Items and Active Effects can be delivered.");
+      const holder = target.closest('[data-config-row="benefit"]')?.querySelector('[data-delivery-documents]');
+      if (!holder) return;
+      if (holder.querySelectorAll('[data-delivery-document]').length >= 12) throw new Error("A benefit can contain at most 12 reward elements.");
+      holder.insertAdjacentHTML("beforeend", this.#deliveryDocumentRow({ uuid: doc.uuid, kind: doc.documentName, name: doc.name }));
+    } catch (error) { ui.notifications.warn(error.message || "The reward element could not be added."); }
   }
 
   async #exportConfig(type) {
@@ -588,6 +664,7 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
       const current = this.#serialize().benefits;
       const rows = mode === "merge" ? EcosystemTransferService.merge(type, current, importedRows) : importedRows;
       list.innerHTML = rows.length ? rows.map(row => this.#benefitRow({ ...row, id: row.id || randomId("benefit"), virtual: false })).join("") : "";
+      this.#bindDeliveryDrops();
       if (!rows.length) this.#addBenefit({ fallback: true });
     }
   }
@@ -630,10 +707,23 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
       const description = String(row.querySelector('[name="benefitDescription"]')?.value ?? "").trim();
       const cost = Math.max(1, Math.trunc(Number(row.querySelector('[name="benefitCost"]')?.value) || 1));
       if (row.dataset.virtual === "true" && name === "Default" && description === "Default reward benefit." && cost === 1) return null;
-      return { id: row.dataset.virtual === "true" ? randomId("benefit") : row.dataset.id || randomId("benefit"), name, description, cost };
+      const delivery = RewardDeliveryService.normalize({
+        target: row.querySelector('[name="deliveryTarget"]')?.value,
+        duration: row.querySelector('[name="deliveryDuration"]')?.value,
+        seconds: Number(row.querySelector('[name="deliveryLength"]')?.value ?? 2)
+          * ({seconds:1,minutes:60,hours:3600,days:86400}[row.querySelector('[name="deliveryUnit"]')?.value] ?? 86400),
+        documents: Array.from(row.querySelectorAll('[data-delivery-document]')).map(item => ({
+          uuid: item.dataset.uuid, kind: item.dataset.kind,
+          name: item.querySelector("span")?.childNodes?.[0]?.textContent?.trim() || "Reward element"
+        }))
+      });
+      return { id: row.dataset.virtual === "true" ? randomId("benefit") : row.dataset.id || randomId("benefit"), name, description, cost, delivery };
     }).filter(Boolean);
     return {
       actorFolderId: String(root.querySelector('[name="actorFolderId"]')?.value ?? ""),
+      eligibilityMode: root.querySelector('[name="eligibilityMode"]:checked')?.value ?? "folder",
+      eligibleActorIds: Array.from(root.querySelectorAll('[name="eligibleActor"]:checked')).map(input => input.value),
+      eligibilityGroupActorId: String(root.querySelector('[name="eligibilityGroupActorId"]')?.value ?? ""),
       pointMethod,
       allowNegativeBalance: Boolean(root.querySelector('[name="allowNegativeBalance"]')?.checked),
       postVotingResultsToChat: Boolean(root.querySelector('[name="postVotingResultsToChat"]')?.checked),
@@ -668,6 +758,8 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     }
     if (config.giveReasons.some(row => !row.title)) return "Every Give Point reason needs a title.";
     if (config.benefits.some(row => !row.name || !row.description)) return "Every redeem benefit needs both a name and description.";
+    try { for (const benefit of config.benefits) RewardDeliveryService.validate(benefit.delivery); }
+    catch (error) { return error.message; }
     return "";
   }
 
@@ -696,7 +788,7 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
         await AccountService.applyPrimaryAssignments(primaryAssignments);
       }
       if (previous.pointMethod !== next.pointMethod) {
-        for (const actor of actorFolderActors(next.actorFolderId)) await AccountService.rememberParticipation(actor);
+        for (const actor of EligibilityService.actors(next)) await AccountService.rememberParticipation(actor);
         const preview = AccountService.migrationPreview(previous.pointMethod, next.pointMethod);
         const rows = preview.rows.map(row => `<li><strong>${htmlEscape(row.label)}</strong>: ${htmlEscape(row.before)} → ${htmlEscape(row.after)}${row.remainder ? ` <em>(discard ${row.remainder})</em>` : ""}</li>`).join("");
         const warnings = preview.warnings.length ? `<div class="pr-debt-warning">${preview.warnings.map(warning => `<p>${htmlEscape(warning)}</p>`).join("")}</div>` : "";

@@ -26,6 +26,21 @@ By default the import option **Create Player Journals** is checked; uncheck it t
 
 Every generated guide is **Observer (read-only) for all players**; GMs can edit its content. Existing folders and documents are reused by their parent/identity rather than duplicated. Reimport **preserves the original Journal pages by default**; the optional **Update existing Player Journals** checkbox explicitly permits replacing their text. Journal guides list the earning and redemption catalog, show the Player Redemption sidebar/sheet workflow, and explain private redemption and GM Refund. Optional 1's **Encontro Fortuito / Fortuitous Encounter** is summarized within the 260-character benefit limit; the Journal contains expanded narrative guidance. The module records the transaction but does not automate D&D-specific mechanics.
 
+## Reward Delivery (v0.7.0)
+
+Every existing **Redeem Benefit** remains informational unless the GM deliberately attaches reward documents. In **Settings → Redeem Benefits → Reward Delivery**, a GM may drag **Items**, including weapons, potions, scrolls, Features/Feats and Epic Boons, or **Active Effects** from the World or a legitimately installed Compendium. Up to twelve source documents can be attached to one reward. The module stores their UUID references, *not* copyrighted game content. The actual source documents must remain accessible when redeemed.
+
+- **Permanent**: copy to the recipient Actor's Items or Active Effects with no automatic expiration. Consumable use is still handled by the game system.
+- **Temporary**: configure a number of seconds/minutes/hours/in-game days. The embedded copy is identified with a module flag and automatically removed when the World time reaches the expiry; it is checked again on startup when an active GM is present. This applies to Items, Features and Active Effects, not only buffs. It does not use computer wall-clock time. Effects also get compatible native time duration fields.
+- **Recipients**: *Redeeming Character* delivers directly; *Multiple Actors (GM approves)* opens a private GM-only recipient checklist; *Group Actor Inventory (GM approves)* selects the Group Actor(s) receiving Items. The player sees no recipient list or secret NPC names. Group requests persist on the requester's User until the GM approves or rejects them. Points are debited only on approval; rejection does not cost points.
+- **Refund and audit**: redemptions still use the existing immutable point ledger and GM-only Chat Refund. Document deliveries have a separate GM-only status log; tagged copies are identifiable for expiration or refund cleanup. If a delivered document was modified, moved or cannot be removed safely, the GM receives a review warning rather than having a same-name Item deleted accidentally. Consumed Items remain consumed. Incomplete deliveries attempt rollback without point debit; cases requiring manual intervention are recorded for GM review.
+
+**D&D5e integration is optional:** adding a Feature copies the Item to the Actor, but does *not* run its entire Advancement workflow; dragging a Spell Item does *not* cast the spell. To apply a Bless buff directly, associate an **Active Effect** whose changes are configured for the active system. Other systems may use generic Foundry embedded Items and Active Effects when their document schemas support them.
+
+### Testing notes
+
+Foundry V13 remains the minimum. The module declares Foundry V14 generation compatibility (`verified: "14"`). New Reward Delivery requires practical QA against the installed D&D5e version and other system schemas; automatic test mocks do not replace a live GM + Player trial. Test permanent Items, temporary Items (including World time advancement and reload), Effect applications, Group approvals, Refund, and Item consumption before deploying reward automation to a live campaign.
+
 ## Optional private player redemptions
 
 A Player may enable **Hide redemption from other players** for an individual reward redemption. The checkbox is **OFF by default**. When enabled, the resulting redemption Chat Card is created as a native private whisper visible only to the requesting Player and all GMs (including offline GMs when they return). When disabled, the same card remains public as before. The benefit, point cost, ledger debit, Actor identity and GM-only **Refund** button work the same in either mode. Retrying an unanswered redemption retains the original request ID **and privacy choice**; it cannot publish a pending secret redemption publicly. A refund updates the original card and uses the existing private point-refund notification, without broadcasting the hidden redemption.
@@ -38,7 +53,7 @@ The **Notify Players of Point Adjustments** option in General Settings is enable
 
 ## Core model
 
-A GM-selected **Actor Folder** is the module's live participant filter. Actors directly inside that folder are the current candidates/participants shown by Polls, Give Points, Redeem, and User/Actor normalization. Changing the selected folder never moves, resets, or deletes stored point data.
+**Eligibility 2.0** offers three mutually exclusive live participant filters: manually checked Player Characters, a D&D5e Group Actor's current members, or the original direct Actor Folder. An existing World retains Folder mode unless the GM explicitly changes it. The new filter governs Polls, Give Points, Player Redemption eligibility, and Primary User normalization. Changing eligibility never moves, resets, or deletes World-stored point data. The module remains system-agnostic; manual mode can include owned Actors in other systems.
 
 Foundry **Ownership** and the module's **Primary User** are intentionally separate:
 

@@ -1,3 +1,4 @@
+import { RewardDeliveryService } from "./reward-delivery-service.mjs";
 import {
   BALLOT_VISIBILITY,
   MAX_OPTIONS,
@@ -17,7 +18,7 @@ export const ECOSYSTEM_EXPORT_TYPES = Object.freeze({
 });
 
 const LEGACY_VOTING_TYPE = "voting-categories";
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 function cleanOption(row, index = 0) {
   if (!row || typeof row !== "object") throw new Error(`Voting option #${index + 1} is invalid.`);
@@ -107,7 +108,7 @@ function cleanBenefit(row, index = 0) {
   if (!name) throw new Error(`Redeem Benefit #${index + 1} needs a name.`);
   if (!description) throw new Error(`Redeem Benefit #${index + 1} needs a description.`);
   if (!Number.isInteger(cost) || cost < 1) throw new Error(`Redeem Benefit #${index + 1} needs a positive integer cost.`);
-  return { name: name.slice(0, 80), description: description.slice(0, 260), cost };
+  return { name: name.slice(0, 80), description: description.slice(0, 260), cost, delivery: RewardDeliveryService.validate(row.delivery) };
 }
 
 function legacyCategoriesToProfiles(categories) {

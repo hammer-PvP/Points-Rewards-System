@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0 — Eligibility 2.0 & Reward Delivery
+
+### Added
+
+- Three selectable eligibility modes: manual Player Character checkboxes, live Group Actor membership where supported, and the unchanged Actor Folder legacy method. Existing Worlds remain in Folder mode. Eligibility does not modify point accounts or Primary Users.
+- Optional drag-and-drop Reward Delivery configuration in every Redeem Benefit: up to twelve referenced World/Compendium Items or Active Effects; permanent or configurable in-game time duration; redeeming Actor, GM-approved multiple Actors, or GM-approved Group Actor inventory.
+- GM-only pending group-redemption queue and recipient picker, including NPCs; no target IDs or list of secret recipients is sent to the requesting Player. No points are charged for unapproved or rejected group rewards.
+- Delivery records, embedded-document flags linked to the originating point transaction, time-based expiration and startup recovery, GM history view and review warnings for modified, missing or transferred rewards.
+- Version 3 of the portable ecosystem JSON preserves reward-source/duration metadata; version 1 and 2 imports continue to be accepted as informational benefits.
+
+### Preserved
+
+- All old benefits without attached documents remain informational and use the original ledger/redemption flow.
+- Account-Wide and Character-Based points, Refund idempotency, hidden player redemptions, Polls, preset imports, Journals, point notifications and existing GM controls.
+- System-agnostic point core. No licensed D&D Item assets are bundled. D&D5e mechanics, Advancement and actual spell casting remain the responsibility of the game system.
+
+### Compatibility and QA
+
+- Manifest `minimum: "13"`, `verified: "14"` (all V14 builds in that generation). This is a compatibility declaration, not a substitute for live testing.
+- Local mock validation: legacy/manual/group eligibility, single and multi-target delivery, permanent and temporary Items, expiring Active Effects, Group Actor inventory, permission/stock failure, partial rollback, repeated request IDs, hidden group Chat, and JSON v2→v3 compatibility. Live Foundry validation remains required.
+
+
 ## 0.6.0 — Built-in Presets & Player Journals
 
 ### Added

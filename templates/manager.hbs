@@ -15,7 +15,7 @@
     <section data-manager-panel="voting">
       <div class="pr-section-header"><div><h2>Polls</h2><p>Choose a configured Voting Profile, open it to the eligible players, then review and finalize the result.</p></div></div>
       {{#unless hasFolder}}
-        <div class="pr-warning-card"><i class="fa-solid fa-folder-open"></i><div><strong>No Actor folder selected.</strong><p>Select the player Actor folder in module settings before opening a poll.</p></div></div>
+        <div class="pr-warning-card"><i class="fa-solid fa-folder-open"></i><div><strong>No eligible Actors selected.</strong><p>Configure Manual Selection, Group Actor, or Actor Folder in module Settings.</p></div></div>
       {{else}}
         {{#if activeVote}}
           <article class="pr-status-card">
@@ -47,7 +47,7 @@
         {{else}}
           <article class="pr-info-card">
             <i class="fa-solid fa-users-viewfinder"></i>
-            <div><strong>{{actors.length}} Actor(s) in the active folder</strong><p>The selected profile and participant identities are snapshotted when the poll starts.</p></div>
+            <div><strong>{{actors.length}} eligible Actor(s)</strong><p>The selected profile and participant identities are snapshotted when the poll starts.</p></div>
           </article>
           <div class="pr-form-grid pr-poll-launch-grid">
             <label class="pr-field pr-wide">Voting Profile
@@ -107,11 +107,23 @@
 
         <div class="pr-actions-row pr-actions-end"><button type="button" class="pr-primary" data-action="give-points"><i class="fa-solid fa-circle-plus"></i> Give Points</button></div>
       {{else}}
-        <div class="pr-empty-state"><i class="fa-solid fa-users-slash"></i><p>No eligible accounts are available in the selected Actor folder.</p></div>
+        <div class="pr-empty-state"><i class="fa-solid fa-users-slash"></i><p>No eligible accounts are available for the selected eligibility method.</p></div>
       {{/if}}
     </section>
 
     <section data-manager-panel="redeem" hidden>
+      {{#if pendingGroupRewards.length}}
+      <div class="pr-settings-card pr-group-reward-queue">
+        <h3><i class="fa-solid fa-shield-halved"></i> Pending Group Reward Approvals — GM Only</h3>
+        <p>Players cannot see the possible recipients. No points have been deducted yet.</p>
+        {{#each pendingGroupRewards}}
+          <div class="pr-pending-group-row"><span><strong>{{actorName}}</strong> ({{userName}}) requested <strong>{{benefitName}}</strong> — {{cost}} Points</span>
+            <div><button type="button" data-action="reject-group-reward" data-user-id="{{userId}}" data-request-id="{{id}}">Reject</button>
+            <button type="button" class="pr-primary" data-action="approve-group-reward" data-user-id="{{userId}}" data-request-id="{{id}}">Select Recipients &amp; Approve</button></div>
+          </div>
+        {{/each}}
+      </div>
+      {{/if}}
       <div class="pr-section-header"><div><h2>Redeem Benefit</h2><p>Reward redemption is always processed one Actor at a time and is announced in Chat.</p></div></div>
       {{#if redeemActors.length}}
         <div class="pr-form-grid">
@@ -138,7 +150,12 @@
         {{#if allowNegativeBalance}}<p class="pr-setting-note"><i class="fa-solid fa-triangle-exclamation"></i> Negative balances are enabled. All configured benefits may be redeemed; debt will be shown clearly before confirmation and on the player's ledger.</p>{{/if}}
         <div class="pr-actions-row pr-actions-end"><button type="button" class="pr-primary" data-action="redeem-benefit"><i class="fa-solid fa-gift"></i> Redeem Benefit</button></div>
       {{else}}
-        <div class="pr-empty-state"><i class="fa-solid fa-user-slash"></i><p>No Actors are available in the selected folder.</p></div>
+        <div class="pr-empty-state"><i class="fa-solid fa-user-slash"></i><p>No Actors are available for the selected eligibility method.</p></div>
+      {{/if}}
+      {{#if deliveryHistory.length}}
+      <details class="pr-delivery-history"><summary><i class="fa-solid fa-clock-rotate-left"></i> Reward Delivery History (GM Only)</summary>
+        {{#each deliveryHistory}}<div><strong>{{label}}</strong> · {{status}} · {{documentCount}} document(s) · {{expiresLabel}}</div>{{/each}}
+      </details>
       {{/if}}
     </section>
 

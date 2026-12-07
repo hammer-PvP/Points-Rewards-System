@@ -8,6 +8,7 @@ import { PointsRewardsSettingsApp } from "./apps/settings-app.mjs";
 import { PointsLedgerApp } from "./apps/points-ledger-app.mjs";
 import { PlayerRedemptionApp } from "./apps/player-redemption-app.mjs";
 import { PlayerRedemptionService } from "./services/player-redemption-service.mjs";
+import { RewardDeliveryService } from "./services/reward-delivery-service.mjs";
 import { SupportCreatorApp } from "./apps/support-creator-app.mjs";
 import { asRoot, hasModuleData, htmlEscape, isActorDirectoryApp } from "./utils.mjs";
 
@@ -43,6 +44,7 @@ Hooks.once("ready", async () => {
         await AccountService.migrateLegacyFlags();
         await AccountService.ensureConfiguredPrimaryUsers();
         PlayerRedemptionService.scanPending();
+        await RewardDeliveryService.sweepExpired();
       }
     } catch (error) {
       console.error(`${MODULE_ID} | World storage initialization failed.`, error);
@@ -92,6 +94,13 @@ Hooks.on("updateUser", (_user, changes) => {
   PlayerRedemptionService.onUpdateUser(_user, changes);
   const moduleFlags = changes?.flags?.[MODULE_ID] ?? {};
   if (Object.keys(moduleFlags).some(key => !["redemptionRequest", "redemptionResult"].includes(key))) refreshVisiblePointSurfaces();
+});
+
+Hooks.on("updateWorldTime", () => void RewardDeliveryService.sweepExpired().catch(error =>
+  console.error(`${MODULE_ID} | Reward expiration check failed`, error)));
+
+Hooks.on(`${MODULE_ID}.groupRewardPending`, () => {
+  if (GMManagerApp.current?.rendered && !GMManagerApp.current._busy) void GMManagerApp.current.render({ force: true });
 });
 
 Hooks.on("updateSetting", setting => {
@@ -188,8 +197,8 @@ function shouldShowPoints(actor) {
   const canView = game.user.isGM || actor.isOwner || actor.testUserPermission?.(game.user, "OBSERVER");
   if (!canView) return false;
   const config = SettingsService.get();
-  const inFolder = actor.folder?.id === config.actorFolderId;
-  return inFolder || AccountService.hasWorldAccount(actor) || hasModuleData(actor);
+  const eligible = AccountService.configuredActors(config).some(candidate => candidate.id === actor.id);
+  return eligible || AccountService.hasWorldAccount(actor) || hasModuleData(actor);
 }
 
 function decorateActorSheet(app, element) {

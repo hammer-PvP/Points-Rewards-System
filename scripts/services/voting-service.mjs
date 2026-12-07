@@ -39,10 +39,9 @@ export class VotingService {
     const config = SettingsService.get();
     const profile = SettingsService.profileById(profileId, config) ?? SettingsService.votingProfiles(config)[0];
     if (!profile) throw new Error("Configure at least one Voting Profile first.");
-    if (!config.actorFolderId) throw new Error("Select an Actor folder in Polls, Points & Rewards settings first.");
 
     const actors = AccountService.configuredActors(config);
-    if (actors.length < 1) throw new Error("The selected Actor folder needs at least one Actor to identify eligible voters.");
+    if (actors.length < 1) throw new Error("The selected eligibility filter needs at least one Actor to identify eligible voters.");
     await AccountService.ensureConfiguredPrimaryUsers(config);
     const missingPrimary = actors.filter(actor => !AccountService.primaryUser(actor));
     if (missingPrimary.length) {
@@ -50,10 +49,10 @@ export class VotingService {
     }
 
     const hasActorQuestions = profile.questions.some(question => question.voteType === VOTE_TYPES.ACTOR);
-    if (hasActorQuestions && actors.length < 2) throw new Error("Actor Vote questions require at least two Actors in the selected folder.");
+    if (hasActorQuestions && actors.length < 2) throw new Error("Actor Vote questions require at least two eligible Actors.");
 
     const eligibleUserIds = this.eligibleUsers(actors);
-    if (!eligibleUserIds.length) throw new Error("No Primary Users were found for the Actors in the selected folder.");
+    if (!eligibleUserIds.length) throw new Error("No Primary Users were found for the eligible Actors.");
     if (hasActorQuestions && !profile.allowSelfVoting) {
       const unusable = eligibleUserIds.filter(userId => actors.every(actor => AccountService.primaryUser(actor)?.id === userId));
       if (unusable.length) {
@@ -68,7 +67,8 @@ export class VotingService {
       id: randomId("poll"),
       createdAt: Date.now(),
       createdBy: game.user.id,
-      folderId: config.actorFolderId,
+      folderId: config.eligibilityMode === "folder" ? config.actorFolderId : "",
+      eligibilityMode: config.eligibilityMode,
       profileId: profile.id,
       profileName: profile.name,
       allowSelfVoting: profile.allowSelfVoting === true,

@@ -520,3 +520,30 @@
  .pr-preset-dialog { padding: 5px; }
  .pr-preset-modal-footer span { flex: 1 1 100%; }
 }
+
+/* v0.7.0 — eligibility & optional reward delivery editor */
+.pr-eligibility-choices { display:flex; flex-wrap:wrap; gap:12px; margin:10px 0; }
+.pr-eligibility-choices label { display:flex; align-items:center; gap:6px; }
+.pr-eligibility-checklist { display:grid; grid-template-columns: repeat(auto-fill,minmax(190px,1fr)); gap:7px; max-height:180px; overflow:auto; padding:10px; background:var(--color-cool-5,#222); border-radius:5px; }
+.pr-eligibility-checklist label { display:flex; align-items:center; gap:6px; }
+.pr-benefit-row { display:block; }
+.pr-benefit-fields { display:flex; gap:8px; align-items:end; flex-wrap:wrap; }
+.pr-benefit-fields label { display:grid; gap:4px; }
+.pr-benefit-fields .pr-grow { flex:1 1 220px; }
+.pr-delivery-editor { border:1px solid rgba(220,180,100,.25); border-radius:5px; margin-top:9px; padding:10px; width:100%; }
+.pr-delivery-editor p { opacity:.7; margin:5px 0; font-size:.85em; }
+.pr-delivery-drop { border:1px dashed rgba(210,180,115,.6); border-radius:5px; text-align:center; padding:12px; cursor:copy; }
+.pr-delivery-drop small { display:block; opacity:.7; }
+.pr-delivery-drop.drag-over { background:rgba(212,171,91,.19); }
+.pr-delivery-doc { display:flex; align-items:center; gap:8px; padding:5px 0; border-bottom:1px solid rgba(160,160,160,.1); }
+.pr-delivery-doc span { flex:1; overflow-wrap:anywhere; }
+.pr-delivery-options { display:flex; gap:10px; flex-wrap:wrap; margin-top:9px; }
+.pr-delivery-options label { flex:1; min-width:145px; display:grid; gap:3px; }
+.pr-group-reward-queue { margin-bottom:12px; }
+.pr-pending-group-row { display:flex; flex-direction:column; gap:6px; border-bottom:1px solid #574c39; padding:8px 0; }
+.pr-pending-group-row>div { display:flex; gap:8px; flex-wrap:wrap; }
+.pr-delivery-history { padding:10px; margin-top:10px; border-top:1px solid #584a31; }
+.pr-delivery-history>div { font-size:.85em; padding:5px 0; border-bottom:1px solid #333; }
+.pr-gm-recipients { display:grid; grid-template-columns:repeat(auto-fill,minmax(165px,1fr)); gap:7px; max-height:280px; overflow:auto; }
+.pr-gm-recipients label { display:flex; gap:5px; align-items:center; }
+.pr-gm-approval-hint { font-size:.9em; border-left:3px solid #d1aa66; padding:7px 10px; }

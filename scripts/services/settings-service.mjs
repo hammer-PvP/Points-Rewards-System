@@ -1,3 +1,4 @@
+import { RewardDeliveryService } from "./reward-delivery-service.mjs";
 import {
   BALLOT_VISIBILITY,
   DEFAULT_BENEFIT,
@@ -60,6 +61,7 @@ export class SettingsService {
   static async setRuntime(runtime) {
     const clean = foundry.utils.mergeObject(defaultRuntime(), runtime ?? {}, { inplace: false });
     clean.finalizedSessionIds = Array.from(new Set(clean.finalizedSessionIds ?? [])).slice(-100);
+    clean.rewardDeliveries = (Array.isArray(clean.rewardDeliveries) ? clean.rewardDeliveries : []).filter(Boolean).slice(-1000);
     clean.cancelledSessions = (Array.isArray(clean.cancelledSessions) ? clean.cancelledSessions : []).filter(Boolean).slice(-100);
     await game.settings.set(MODULE_ID, "runtime", clean);
     return clean;
@@ -90,6 +92,9 @@ export class SettingsService {
     const raw = config && typeof config === "object" ? foundry.utils.deepClone(config) : {};
     const merged = foundry.utils.mergeObject(defaultConfig(), raw, { inplace: false });
     merged.actorFolderId = String(merged.actorFolderId ?? "");
+    merged.eligibilityMode = ["folder", "manual", "group"].includes(merged.eligibilityMode) ? merged.eligibilityMode : "folder";
+    merged.eligibleActorIds = Array.from(new Set((Array.isArray(merged.eligibleActorIds) ? merged.eligibleActorIds : []).map(String)));
+    merged.eligibilityGroupActorId = String(merged.eligibilityGroupActorId ?? "");
     merged.pointMethod = merged.pointMethod === POINT_METHODS.ACCOUNT ? POINT_METHODS.ACCOUNT : POINT_METHODS.CHARACTER;
     merged.allowNegativeBalance = merged.allowNegativeBalance === true;
     merged.postVotingResultsToChat = merged.postVotingResultsToChat !== false;
@@ -152,7 +157,8 @@ export class SettingsService {
         id: String(row.id || foundry.utils.randomID()),
         name: String(row.name).trim().slice(0, 80),
         description: String(row.description).trim().slice(0, 260),
-        cost: Math.max(1, Math.trunc(Number(row.cost) || 1))
+        cost: Math.max(1, Math.trunc(Number(row.cost) || 1)),
+        delivery: RewardDeliveryService.normalize(row.delivery)
       }));
 
     // Legacy fields are intentionally not used after normalization.

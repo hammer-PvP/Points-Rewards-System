@@ -2,6 +2,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { AccountService } from "./account-service.mjs";
 import { SettingsService } from "./settings-service.mjs";
 import { PointsNotificationService } from "./points-notification-service.mjs";
+import { RewardDeliveryService } from "./reward-delivery-service.mjs";
 import { confirmDialog, htmlEscape, isPrimaryGM, randomId } from "../utils.mjs";
 
 /** Player requests are carried by their own User document, not an unauthenticated socket userId.
@@ -21,7 +22,11 @@ export class PlayerRedemptionService {
       .filter(actor => {
         if (AccountService.primaryUser(actor)?.id !== user.id) return false;
         if (!actor.testUserPermission?.(user, "OWNER")) return false;
-        return configured.has(actor.id) || AccountService.hasWorldAccount(actor);
+        const mode = SettingsService.get().eligibilityMode;
+        // A restricted Group Actor may be invisible to its members. The Player
+        // can request for an already linked owned character; the GM performs
+        // authoritative group membership validation before any debit.
+        return configured.has(actor.id) || (mode === "group" && !user.isGM && AccountService.hasWorldAccount(actor));
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -50,7 +55,7 @@ export class PlayerRedemptionService {
     if (!SettingsService.get().allowNegativeBalance && current < benefit.cost) throw new Error("Insufficient points.");
     const pending = game.user.getFlag(MODULE_ID, this.REQUEST_FLAG);
     const lastResult = game.user.getFlag(MODULE_ID, this.RESULT_FLAG);
-    const hasUnansweredRequest = Boolean(pending?.id && pending.id !== lastResult?.id);
+    const hasUnansweredRequest = Boolean(pending?.id && (pending.id !== lastResult?.id || lastResult?.pending === true));
     if (hasUnansweredRequest && (pending.actorId !== actor.id || pending.benefitId !== benefit.id)) {
       throw new Error("Your previous redemption is still being processed. Ask the GM to check it before requesting a different benefit.");
     }
@@ -127,7 +132,8 @@ export class PlayerRedemptionService {
     if (!isPrimaryGM() || !user || user.isGM) return;
     const request = user.getFlag(MODULE_ID, this.REQUEST_FLAG);
     const previous = user.getFlag(MODULE_ID, this.RESULT_FLAG);
-    if (!request?.id || previous?.id === request.id) return;
+    if (!request?.id || (previous?.id === request.id && previous?.pending !== true)) return;
+    if (previous?.id === request.id && previous?.pending === true) return;
     const result = { id: request.id, ok: false, message: "Redemption was not approved." };
     try {
       // The GM and player can have different system clocks. Requests are
@@ -141,18 +147,19 @@ export class PlayerRedemptionService {
       const cost = Number(benefit.cost);
       if (!Number.isSafeInteger(cost) || cost < 1) throw new Error("The selected benefit has an invalid cost.");
       const sourceId = `player-redemption:${request.id}`;
-      const existing = AccountService.ledger(actor).find(entry => entry.sourceId === sourceId);
-      let entry = existing;
-      let remaining = AccountService.balance(actor);
-      if (!existing) {
-        if (remaining - cost < 0 && !config.allowNegativeBalance) throw new Error("Insufficient points at the time of redemption.");
-        const committed = await AccountService.commit(actor, {
-          delta: -cost, type: "redemption", title: benefit.name, description: `${benefit.description} (Requested by ${user.name}).`,
-          sourceId, method: config.pointMethod
-        });
-        entry = committed.entry;
-        remaining = committed.account.balance;
+      if (RewardDeliveryService.requiresApproval(benefit)) {
+        // Player never receives the list, count, or IDs of the GM's available
+        // recipients. An explicit GM approval is necessary before ANY debit.
+        result.pending = true;
+        result.message = "Your group reward is awaiting GM approval. No points have been spent yet.";
+        await user.setFlag(MODULE_ID, this.RESULT_FLAG, result);
+        Hooks.callAll(`${MODULE_ID}.groupRewardPending`, { requestId: request.id });
+        ui.notifications.info(`${user.name} requests a group reward: ${benefit.name}. Open the GM Manager → Redeem Benefit to approve recipients.`);
+        return;
       }
+      const receipt = await RewardDeliveryService.redeem({ actor, benefit, sourceId, requestedByUserId: user.id });
+      const entry = receipt.entry;
+      const remaining = receipt.balance;
       if (!entry) throw new Error("The redemption transaction could not be verified.");
       const alreadyPosted = Array.from(game.messages).some(message => message.getFlag(MODULE_ID, "playerRedemption")?.transactionId === entry.id);
       if (!alreadyPosted) {
@@ -173,7 +180,7 @@ export class PlayerRedemptionService {
             flags: { [MODULE_ID]: { playerRedemption: {
               transactionId: entry.id, actorId: actor.id, accountType: entry.accountType,
               accountId: entry.accountId, cost, requestId: request.id, requestedByUserId: user.id,
-              hiddenFromPlayers: request.hiddenFromPlayers === true, refunded: false
+              hiddenFromPlayers: request.hiddenFromPlayers === true, deliveryKey: sourceId, refunded: false
             } } }
           });
         } catch (chatError) {
@@ -189,6 +196,73 @@ export class PlayerRedemptionService {
       console.warn(`${MODULE_ID} | Player redemption rejected: ${result.message}`);
     }
     await user.setFlag(MODULE_ID, this.RESULT_FLAG, result);
+  }
+
+  static pendingGroupRequests() {
+    if (!game.user?.isGM) return [];
+    return Array.from(game.users).filter(user => !user.isGM).flatMap(user => {
+      const request = user.getFlag(MODULE_ID, this.REQUEST_FLAG);
+      const result = user.getFlag(MODULE_ID, this.RESULT_FLAG);
+      if (!request?.id || result?.id !== request.id || result?.pending !== true) return [];
+      const actor = game.actors.get(request.actorId);
+      const benefit = SettingsService.get().benefits.find(row => row.id === request.benefitId);
+      return actor && benefit && RewardDeliveryService.requiresApproval(benefit)
+        ? [{ id: request.id, userId: user.id, actorName: actor.name,
+            userName: user.name, benefitName: benefit.name, cost: benefit.cost,
+            groupInventory: benefit.delivery?.target === "group-inventory" }] : [];
+    });
+  }
+
+  static async resolveGroupRequest(userId, requestId, { recipientIds = [], reject = false } = {}) {
+    if (!isPrimaryGM()) throw new Error("Only the primary GM can approve a group reward.");
+    const user = game.users.get(userId);
+    const request = user?.getFlag(MODULE_ID, this.REQUEST_FLAG);
+    const previous = user?.getFlag(MODULE_ID, this.RESULT_FLAG);
+    if (!user || request?.id !== requestId || previous?.id !== requestId || previous?.pending !== true) {
+      throw new Error("This group reward is no longer pending.");
+    }
+    const result = { id: requestId, ok: false, pending: false, message: "The GM rejected the group reward request." };
+    if (reject) {
+      await user.setFlag(MODULE_ID, this.RESULT_FLAG, result);
+      Hooks.callAll(`${MODULE_ID}.groupRewardPending`, { requestId });
+      return result;
+    }
+    const actor = game.actors.get(request.actorId);
+    if (!this.canRedeemActor(actor, user)) throw new Error("This player is no longer authorized to redeem for that Actor.");
+    const benefit = SettingsService.get().benefits.find(row => row.id === request.benefitId);
+    if (!benefit || !RewardDeliveryService.requiresApproval(benefit)) throw new Error("This is not a valid group reward.");
+    const recipients = [...new Set(recipientIds.map(String))];
+    if (!recipients.length || recipients.some(id => !game.actors.get(id))) throw new Error("Select valid reward recipients.");
+    if (benefit.delivery.target === "group-inventory" && recipients.some(id => game.actors.get(id)?.type !== "group")) {
+      throw new Error("Select Group Actors for a group inventory reward.");
+    }
+    const receipt = await RewardDeliveryService.redeem({ actor, benefit, sourceId: `player-redemption:${request.id}`,
+      recipients, requestedByUserId: user.id });
+    const entry = receipt.entry;
+    const alreadyPosted = Array.from(game.messages).some(message => message.getFlag(MODULE_ID, "playerRedemption")?.transactionId === entry.id);
+    if (!alreadyPosted) {
+      const whisper = request.hiddenFromPlayers === true
+        ? Array.from(new Set([user.id, ...Array.from(game.users).filter(gm => gm.isGM).map(gm => gm.id)])) : [];
+      await ChatMessage.create({
+        content: this.chatCardContent({ actor, benefit, cost: benefit.cost, remaining: receipt.balance,
+          redeemedBy: "Player", requestedByName: user.name }),
+        ...(whisper.length ? { whisper } : {}),
+        speaker: ChatMessage.getSpeaker({ actor, alias: actor.name }),
+        style: CONST.CHAT_MESSAGE_STYLES.IC,
+        flags: { [MODULE_ID]: { playerRedemption: {
+          transactionId: entry.id, actorId: actor.id, accountType: entry.accountType,
+          accountId: entry.accountId, cost: benefit.cost, requestId: request.id,
+          requestedByUserId: user.id, hiddenFromPlayers: request.hiddenFromPlayers === true,
+          deliveryKey: receipt.key, refunded: false
+        } } }
+      });
+    }
+    result.ok = true;
+    result.message = `${actor.name} redeemed ${benefit.name} for ${benefit.cost} Points (GM approved).`;
+    result.balance = receipt.balance;
+    await user.setFlag(MODULE_ID, this.RESULT_FLAG, result);
+    Hooks.callAll(`${MODULE_ID}.groupRewardPending`, { requestId });
+    return result;
   }
 
   /** Same card for player and GM redemption, either public or whispered.
@@ -260,9 +334,10 @@ export class PlayerRedemptionService {
         if (!flag.refunded) await message.setFlag(MODULE_ID, "playerRedemption", { ...flag, refunded: true });
         return;
       }
+      const delivered = RewardDeliveryService.findDocuments(flag.deliveryKey || entry.sourceId);
       const accepted = await confirmDialog({
         title: "Refund Reward Redemption",
-        content: `<p>Refund <strong>${flag.cost} Points</strong> to <strong>${htmlEscape(actor.name)}</strong> for <strong>${htmlEscape(entry.title)}</strong>?</p><p>The original redemption remains in the ledger, linked to a reversal.</p>`,
+        content: `<p>Refund <strong>${flag.cost} Points</strong> to <strong>${htmlEscape(actor.name)}</strong> for <strong>${htmlEscape(entry.title)}</strong>?</p><p>The original redemption remains in the ledger, linked to a reversal.</p>${delivered.length ? `<p><strong>${delivered.length} delivered document(s)</strong> will be checked for removal. Modified or moved rewards need GM review.</p>` : ""}`,
         yes: "Refund Points"
       });
       if (!accepted) return;
@@ -270,6 +345,10 @@ export class PlayerRedemptionService {
       const latest = AccountService.accountForActor(actor, method);
       if (latest.ledger.some(row => row.sourceId === `reversal:${entry.id}`)) return;
       const reversal = await AccountService.reverse(actor, entry, method);
+      if (flag.deliveryKey) {
+        const cleanup = await RewardDeliveryService.refundDelivery(flag.deliveryKey).catch(error => ({ issues: [error.message] }));
+        if (cleanup.issues?.length) ui.notifications.warn(`Points refunded, but some delivered rewards need GM review: ${cleanup.issues.join("; ")}`, { permanent: true });
+      }
       // Reversal is already committed at this point; private Chat feedback is
       // best-effort and does not affect the refund or its idempotent source ID.
       await PointsNotificationService.notifyCommit(actor, reversal, {

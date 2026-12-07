@@ -1,6 +1,6 @@
 export const MODULE_ID = "points-and-rewards";
 export const MODULE_TITLE = "Polls, Points & Rewards";
-export const MODULE_VERSION = "0.6.0";
+export const MODULE_VERSION = "0.7.0";
 export const SUPPORT_URL = "https://buymeacoffee.com/hammer.pvp";
 
 export const POINT_METHODS = Object.freeze({
@@ -78,6 +78,9 @@ export function defaultConfig() {
   const profile = defaultVotingProfile();
   return {
     actorFolderId: "",
+    eligibilityMode: "folder",
+    eligibleActorIds: [],
+    eligibilityGroupActorId: "",
     pointMethod: POINT_METHODS.CHARACTER,
     allowNegativeBalance: false,
     postVotingResultsToChat: true,
@@ -95,7 +98,8 @@ export function defaultRuntime() {
   return {
     activeVote: null,
     finalizedSessionIds: [],
-    cancelledSessions: []
+    cancelledSessions: [],
+    rewardDeliveries: []
   };
 }
 

@@ -3,6 +3,7 @@ import { AccountService } from "../services/account-service.mjs";
 import { SettingsService } from "../services/settings-service.mjs";
 import { VotingService } from "../services/voting-service.mjs";
 import { PlayerRedemptionService } from "../services/player-redemption-service.mjs";
+import { RewardDeliveryService } from "../services/reward-delivery-service.mjs";
 import { PointsNotificationService } from "../services/points-notification-service.mjs";
 import { TieBreakApp } from "./tie-break-app.mjs";
 import { confirmDialog, htmlEscape, randomId } from "../utils.mjs";
@@ -50,8 +51,8 @@ export class GMManagerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return {
       config,
       activeTab: this.activeTab,
-      hasFolder: Boolean(config.actorFolderId),
-      folderName: game.folders.get(config.actorFolderId)?.name ?? "No folder selected",
+      hasFolder: actors.length > 0,
+      folderName: config.eligibilityMode === "manual" ? "Manual Selection" : config.eligibilityMode === "group" ? (game.actors.get(config.eligibilityGroupActorId)?.name ?? "Group not selected") : (game.folders.get(config.actorFolderId)?.name ?? "No folder selected"),
       actors: actors.map(actor => ({
         id: actor.id,
         name: actor.name,
@@ -74,6 +75,10 @@ export class GMManagerApp extends HandlebarsApplicationMixin(ApplicationV2) {
       })),
       reasons,
       benefits,
+      pendingGroupRewards: PlayerRedemptionService.pendingGroupRequests(),
+      deliveryHistory: RewardDeliveryService.listHistory().slice(0, 15).map(item => ({ ...item,
+        status: item.status ?? "unknown", expiresLabel: item.expiresAt === null ? "Permanent" : `World time ${item.expiresAt}`
+      })),
       votingProfiles: votingProfiles.map(profile => ({
         ...profile,
         selected: profile.id === this.selectedProfileId,
@@ -143,6 +148,8 @@ export class GMManagerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     root.querySelector('[name="redeemActor"]')?.addEventListener("change", () => this.#refreshRedeem());
     root.querySelector('[name="redeemBenefit"]')?.addEventListener("change", () => this.#refreshRedeemPreview());
     root.querySelector('[data-action="redeem-benefit"]')?.addEventListener("click", event => void this.#redeem(event));
+    root.querySelectorAll('[data-action="approve-group-reward"]').forEach(button => button.addEventListener("click", event => void this.#reviewGroupReward(event, button, false)));
+    root.querySelectorAll('[data-action="reject-group-reward"]').forEach(button => button.addEventListener("click", event => void this.#reviewGroupReward(event, button, true)));
 
     root.querySelector('[name="transferSource"]')?.addEventListener("change", () => this.#refreshTransferPreview());
     root.querySelector('[name="transferDestination"]')?.addEventListener("change", () => this.#refreshTransferPreview());
@@ -396,6 +403,57 @@ export class GMManagerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     button.disabled = false;
   }
 
+  async #chooseRecipients(benefit) {
+    const delivery = RewardDeliveryService.normalize(benefit.delivery);
+    const candidates = delivery.target === "group-inventory"
+      ? RewardDeliveryService.groupActors() : Array.from(game.actors);
+    const eligibleIds = new Set(AccountService.configuredActors().map(actor => actor.id));
+    if (!candidates.length) { ui.notifications.warn("No valid recipient Actors are available."); return null; }
+    // Use a core modal rather than custom overlays; no candidates are sent to players.
+    const content = `<p>GM only: select the Actors receiving <strong>${htmlEscape(benefit.name)}</strong>.</p>
+      <div class="pr-gm-recipients">${candidates.sort((a,b)=>a.name.localeCompare(b.name)).map(actor =>
+        `<label><input type="checkbox" name="rewardRecipient" value="${htmlEscape(actor.id)}" ${delivery.target === "group" && eligibleIds.has(actor.id) ? "checked" : ""}> ${htmlEscape(actor.name)} <small>(${htmlEscape(actor.type)})</small></label>`).join("")}</div>`;
+    const DialogV2 = foundry.applications.api.DialogV2;
+    if (!DialogV2?.wait) throw new Error("GM recipient approval requires Foundry DialogV2.");
+    return DialogV2.wait({ window: { title: "Approve Reward Recipients" }, content, buttons: [
+      { action: "cancel", label: "Cancel", callback: () => null },
+      { action: "approve", label: "Use Selected", default: true, callback: (_event, button) => {
+        const checked = Array.from(button.form?.querySelectorAll('[name="rewardRecipient"]:checked') ?? []);
+        return checked.map(input => input.value);
+      } }
+    ] });
+  }
+
+  async #reviewGroupReward(event, button, reject) {
+    event.preventDefault();
+    if (this._busy) return;
+    const userId = button.dataset.userId;
+    const requestId = button.dataset.requestId;
+    const info = PlayerRedemptionService.pendingGroupRequests().find(row => row.userId === userId && row.id === requestId);
+    if (!info) return ui.notifications.warn("This request is no longer pending.");
+    const user = game.users.get(userId);
+    const request = user.getFlag(MODULE_ID, PlayerRedemptionService.REQUEST_FLAG);
+    const benefit = SettingsService.get().benefits.find(row => row.id === request.benefitId);
+    if (!benefit) return ui.notifications.error("Benefit no longer exists.");
+    let recipientIds = [];
+    if (reject) {
+      const confirmed = await confirmDialog({ title: "Reject Group Reward?", content: `<p>Reject ${htmlEscape(info.benefitName)} requested by ${htmlEscape(info.actorName)}? No points will be deducted.</p>`, yes: "Reject" });
+      if (!confirmed) return;
+    } else {
+      const selection = await this.#chooseRecipients(benefit);
+      if (!selection) return;
+      recipientIds = selection;
+      if (!recipientIds.length) return ui.notifications.warn("Select at least one recipient.");
+    }
+    try {
+      this._busy = true;
+      const result = await PlayerRedemptionService.resolveGroupRequest(userId, requestId, { recipientIds, reject });
+      ui.notifications.info(result.message);
+      await this.render({ force: true });
+    } catch (error) { ui.notifications.error(error.message, { permanent: true }); }
+    finally { this._busy = false; }
+  }
+
   async #redeem(event) {
     event.preventDefault();
     if (this._busy) return;
@@ -403,9 +461,11 @@ export class GMManagerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const select = this.element.querySelector('[name="redeemBenefit"]');
     const option = select?.selectedOptions?.[0];
     if (!actor || !option?.dataset.cost || option.disabled) return ui.notifications.warn("Select an Actor and an available benefit.");
-    const cost = Math.max(1, Math.trunc(Number(option.dataset.cost) || 1));
-    const name = String(option.dataset.name ?? option.textContent ?? "Benefit").trim();
-    const description = String(option.dataset.description ?? "").trim();
+    const currentBenefit = SettingsService.get().benefits.find(row => row.id === option.value);
+    if (!currentBenefit) return ui.notifications.warn("This benefit no longer exists. Reopen the Manager.");
+    const cost = Number(currentBenefit.cost);
+    const name = currentBenefit.name;
+    const description = currentBenefit.description;
     const before = AccountService.balance(actor);
     const after = before - cost;
     const allowDebt = SettingsService.get().allowNegativeBalance;
@@ -424,21 +484,28 @@ export class GMManagerApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     try {
       this._busy = true;
-      const result = await AccountService.commit(actor, {
-        delta: -cost,
-        type: "redemption",
-        title: name,
-        description,
-        sourceId: `redeem:${randomId("benefit")}`
-      });
-      const remaining = result.account.balance;
+      const benefit = SettingsService.get().benefits.find(row => row.id === option.value);
+      if (!benefit || benefit.cost !== cost || benefit.description !== description) {
+        throw new Error("Benefit settings changed during confirmation. Reopen the Manager to review the updated reward.");
+      }
+      const recipientIds = RewardDeliveryService.requiresApproval(benefit) ? await this.#chooseRecipients(benefit) : null;
+      if (RewardDeliveryService.requiresApproval(benefit) && !recipientIds) return;
+      const result = await RewardDeliveryService.redeem({ actor, benefit, sourceId: `redeem:${randomId("benefit")}`,
+        recipients: recipientIds });
+      const remaining = result.balance;
       await ChatMessage.create({
         content: PlayerRedemptionService.chatCardContent({
           actor, benefit: { name, description }, cost, remaining,
           redeemedBy: "GM", requestedByName: game.user.name
         }),
         speaker: ChatMessage.getSpeaker({ actor, alias: actor.name }),
-        style: CONST.CHAT_MESSAGE_STYLES.IC
+        style: CONST.CHAT_MESSAGE_STYLES.IC,
+        flags: { [MODULE_ID]: { playerRedemption: {
+          transactionId: result.entry.id, actorId: actor.id, accountType: result.entry.accountType,
+          accountId: result.entry.accountId, cost, requestId: result.key,
+          requestedByUserId: "", hiddenFromPlayers: false,
+          deliveryKey: result.key, refunded: false
+        } } }
       });
       ui.notifications.info(`${actor.name} redeemed ${name} for ${cost} points.`);
       this.activeTab = "redeem";

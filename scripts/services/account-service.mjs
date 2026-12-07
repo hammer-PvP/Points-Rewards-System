@@ -1,3 +1,4 @@
+import { EligibilityService } from "./eligibility-service.mjs";
 import { MODULE_ID, OWNER_LEVEL, POINT_METHODS } from "../constants.mjs";
 import { SettingsService } from "./settings-service.mjs";
 import { WorldStoreService } from "./world-store-service.mjs";
@@ -42,7 +43,7 @@ function currentActorName(actorId, fallback = "Unknown Actor") {
 
 export class AccountService {
   static configuredActors(config = SettingsService.get()) {
-    return actorFolderActors(config.actorFolderId);
+    return EligibilityService.actors(config);
   }
 
   static nonGMOwners(actor) {
