@@ -547,3 +547,33 @@
 .pr-gm-recipients { display:grid; grid-template-columns:repeat(auto-fill,minmax(165px,1fr)); gap:7px; max-height:280px; overflow:auto; }
 .pr-gm-recipients label { display:flex; gap:5px; align-items:center; }
 .pr-gm-approval-hint { font-size:.9em; border-left:3px solid #d1aa66; padding:7px 10px; }
+
+/* v0.7.1: compact existing benefits, inline Edit, and a separate New form. */
+.pr-benefits-list .pr-benefit-row { display: block; padding: 0; overflow: hidden; }
+.pr-benefit-summary { display:flex; align-items:center; gap:10px; padding:9px 12px; }
+.pr-benefit-title { flex:1; display:flex; flex-direction:column; min-width:0; }
+.pr-benefit-title strong { overflow-wrap:anywhere; }
+.pr-benefit-title small { opacity:.7; font-size:.8em; }
+.pr-benefit-summary .pr-row-actions { flex-wrap:nowrap; }
+.pr-benefit-summary .pr-row-actions button[data-row-action="edit-benefit"] { min-width:65px; }
+.pr-benefit-row [data-benefit-expanded] { padding:2px 12px 12px; }
+.pr-benefit-fields { display:flex; flex-wrap:wrap; gap:9px; }
+.pr-benefit-fields label { min-width:160px; flex:1; display:grid; gap:4px; }
+.pr-benefit-fields .pr-grow { flex:2; }
+.pr-benefit-fields .pr-points-field { min-width:90px; flex:0 0 100px; }
+.pr-benefit-edit-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:11px; }
+.pr-benefit-creation-panel { margin:10px 0 16px; border:1px solid #b89955; border-radius:7px; }
+.pr-benefit-creation-panel[hidden], .pr-benefit-row [data-benefit-expanded][hidden] { display:none !important; }
+.pr-delivery-doc { display:block; padding:8px 6px; }
+.pr-delivery-doc-title { display:flex; align-items:center; gap:9px; }
+.pr-delivery-doc-title>span { flex:1; }
+.pr-delivery-doc-title small { display:block; opacity:.7; }
+.pr-delivery-actions { display:flex; gap:16px; flex-wrap:wrap; margin-top:7px; }
+.pr-delivery-actions label { display:flex; align-items:center; gap:6px; }
+.pr-effect-picker { display:grid; gap:3px; margin-top:7px; }
+.pr-effect-picker-disabled { opacity:.6; }
+.pr-delivery-doc [data-doc-warning]:not(:empty), .pr-delivery-editor [data-advancement-duration-warning] { color:#e4c27b; display:block; margin-top:5px; }
+
+.pr-player-incomplete { border:1px solid #c7a052; border-radius:6px; padding:10px; margin:10px 0; }
+.pr-player-incomplete p { font-size:.9em; margin:7px 0; }
+.pr-player-incomplete button { width:100%; }

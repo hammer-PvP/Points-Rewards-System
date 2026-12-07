@@ -11,6 +11,7 @@ import {
 import { AccountService } from "../services/account-service.mjs";
 import { EligibilityService } from "../services/eligibility-service.mjs";
 import { RewardDeliveryService } from "../services/reward-delivery-service.mjs";
+import { RewardSourceAnalyzer } from "../services/reward-source-analyzer.mjs";
 import { SettingsService } from "../services/settings-service.mjs";
 import { ECOSYSTEM_EXPORT_TYPES, EcosystemTransferService } from "../services/ecosystem-transfer-service.mjs";
 import { BuiltInPresetsService } from "../services/built-in-presets-service.mjs";
@@ -31,6 +32,7 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     this._selectedBuiltIn = null;
     this._presetPreviewTab = "overview";
     this._pendingJournalJobs = new Map();
+    this._editingBenefits = new Map();
   }
 
   static DEFAULT_OPTIONS = {
@@ -108,6 +110,12 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
 
   _onRender() {
     const root = this.element;
+    // One canonical renderer for existing, preset-imported and newly created
+    // benefits. Never use the legacy three-field Handlebars benefit row.
+    const benefitsList = root.querySelector("[data-benefit-list]");
+    if (benefitsList) benefitsList.innerHTML = SettingsService.benefits(SettingsService.get())
+      .map(row => this.#benefitRow(row)).join("");
+    this._editingBenefits.clear();
     const body = root.querySelector(".pr-settings-body");
     if (body) {
       body.scrollTop = this._settingsScrollTop;
@@ -155,6 +163,9 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     root.addEventListener("change", event => {
       if (event.target.matches?.('[name="eligibilityMode"]')) this.#toggleEligibilityMode();
       if (event.target.matches?.('[name="questionType"]')) this.#syncQuestionType(event.target.closest('[data-config-row="question"]'));
+      if (event.target.matches?.('[name="deliveryGrant"], [name="deliveryApply"], [name="deliveryDuration"]')) {
+        this.#syncBenefitDuration(event.target.closest('[data-config-row="benefit"]'));
+      }
     });
     root.addEventListener("input", event => {
       if (event.target.matches?.('[name="profileName"]')) {
@@ -167,6 +178,7 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
 
     this.#toggleEligibilityMode();
     this.#bindDeliveryDrops();
+    this.#syncAllBenefitDurations();
     this.#setTab(this.activeTab, { focus: false });
     this.#setVotingProfile(this.selectedProfileId, { focus: false });
     this.#renumberVotingRows();
@@ -390,12 +402,136 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
   #addBenefit({ fallback = false } = {}) {
     const list = this.element.querySelector("[data-benefit-list]");
     if (!list) return;
-    if (!fallback) list.querySelector('[data-config-row="benefit"][data-virtual="true"]')?.remove();
-    list.insertAdjacentHTML("beforeend", this.#benefitRow({
-      id: fallback ? "default-benefit" : randomId("benefit"), name: fallback ? "Default" : "New Benefit",
-      description: fallback ? "Default reward benefit." : "Describe what this benefit grants.", cost: 1, virtual: fallback
-    }));
+    if (fallback) {
+      // Existing Worlds with no benefits keep the legacy symbolic placeholder.
+      list.insertAdjacentHTML("beforeend", this.#benefitRow({
+        id: "default-benefit", name: "Default", description: "Default reward benefit.",
+        cost: 1, virtual: true
+      }));
+      return;
+    }
+    const host = this.element.querySelector("[data-benefit-new]");
+    if (!host) return;
+    if (host.hidden) {
+      host.innerHTML = this.#benefitRow({ id: randomId("benefit"), name: "", description: "", cost: 1 }, { creating: true });
+      host.hidden = false;
+    }
     this.#bindDeliveryDrops();
+    host.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    host.querySelector('[name="benefitName"]')?.focus();
+  }
+
+  #readBenefitRow(row) {
+    const d = RewardDeliveryService.normalize({
+      target: row.querySelector('[name="deliveryTarget"]')?.value,
+      duration: row.querySelector('[name="deliveryDuration"]')?.value,
+      seconds: Number(row.querySelector('[name="deliveryLength"]')?.value ?? 2)
+        * ({ seconds:1, minutes:60, hours:3600, days:86400 }[row.querySelector('[name="deliveryUnit"]')?.value] ?? 86400),
+      documents: Array.from(row.querySelectorAll('[data-delivery-document]')).map(item => ({
+        uuid: item.dataset.uuid, kind: item.dataset.kind,
+        name: item.dataset.name || "Reward element",
+        grant: item.querySelector('[name="deliveryGrant"]')?.checked === true,
+        applyEffect: item.querySelector('[name="deliveryApply"]')?.checked === true,
+        effectUuid: item.querySelector('[name="deliveryEffectUuid"]')?.value || "",
+        itemType: item.dataset.itemType || "",
+        hasAdvancements: item.dataset.advancement === "true"
+      }))
+    });
+    return {
+      id: row.dataset.id || randomId("benefit"), virtual: row.dataset.virtual === "true",
+      name: String(row.querySelector('[name="benefitName"]')?.value ?? "").trim(),
+      description: String(row.querySelector('[name="benefitDescription"]')?.value ?? "").trim(),
+      cost: Number(row.querySelector('[name="benefitCost"]')?.value), delivery: d
+    };
+  }
+
+  #validateBenefitRow(row) {
+    const benefit = this.#readBenefitRow(row);
+    if (!benefit.name || !benefit.description || !Number.isSafeInteger(benefit.cost) || benefit.cost < 1) {
+      throw new Error("Benefit needs a name, description and positive integer cost.");
+    }
+    RewardDeliveryService.validate(benefit.delivery);
+    return benefit;
+  }
+
+  #closeBenefitEditor(row) {
+    row.classList.remove("pr-benefit-open");
+    const editor = row.querySelector('[data-benefit-expanded]');
+    if (editor) editor.hidden = true;
+    const button = row.querySelector('[data-row-action="edit-benefit"]');
+    if (button) button.innerHTML = '<i class="fa-solid fa-pen"></i> Edit';
+  }
+
+  #openBenefitEditor(row) {
+    this._editingBenefits.set(row.dataset.id, this.#readBenefitRow(row));
+    row.classList.add("pr-benefit-open");
+    const editor = row.querySelector('[data-benefit-expanded]');
+    if (editor) editor.hidden = false;
+    const button = row.querySelector('[data-row-action="edit-benefit"]');
+    if (button) button.innerHTML = '<i class="fa-solid fa-xmark"></i> Cancel';
+    void this.#analyzeBenefitDocs(row);
+    row.querySelector('[name="benefitName"]')?.focus();
+  }
+
+  #refreshBenefitSummary(row) {
+    const benefit = this.#readBenefitRow(row);
+    const name = row.querySelector('[data-benefit-summary-name]');
+    const cost = row.querySelector('[data-benefit-summary-cost]');
+    if (name) name.textContent = benefit.name || "Unnamed Benefit";
+    if (cost) cost.textContent = `${benefit.cost} points`;
+  }
+
+  #restoreBenefit(row, snapshot) {
+    const replacement = document.createElement("div");
+    replacement.innerHTML = this.#benefitRow(snapshot);
+    const restored = replacement.firstElementChild;
+    row.replaceWith(restored);
+    this.#bindDeliveryDrops();
+    this.#syncBenefitDuration(restored);
+  }
+
+  #benefitAction(button, row, action) {
+    if (action === "cancel-new") {
+      const host = this.element.querySelector("[data-benefit-new]");
+      if (host) { host.innerHTML = ""; host.hidden = true; }
+      return;
+    }
+    if (action === "save-new") {
+      try {
+        const benefit = this.#validateBenefitRow(row);
+        const list = this.element.querySelector("[data-benefit-list]");
+        list.querySelector('[data-virtual="true"]')?.remove();
+        list.insertAdjacentHTML("beforeend", this.#benefitRow({ ...benefit, virtual: false }));
+        const host = this.element.querySelector("[data-benefit-new]");
+        host.innerHTML = ""; host.hidden = true;
+        this.#bindDeliveryDrops();
+        ui.notifications.info(`${benefit.name} added at the end of the list. Save Settings to persist.`);
+      } catch (error) { ui.notifications.warn(error.message); }
+      return;
+    }
+    if (action === "edit-benefit") {
+      if (row.classList.contains("pr-benefit-open")) {
+        const snapshot = this._editingBenefits.get(row.dataset.id);
+        if (snapshot) this.#restoreBenefit(row, snapshot);
+        this._editingBenefits.delete(row.dataset.id);
+      } else this.#openBenefitEditor(row);
+      return;
+    }
+    if (action === "cancel-benefit") {
+      const snapshot = this._editingBenefits.get(row.dataset.id);
+      if (snapshot) this.#restoreBenefit(row, snapshot);
+      this._editingBenefits.delete(row.dataset.id);
+      return;
+    }
+    if (action === "save-benefit") {
+      try {
+        this.#validateBenefitRow(row);
+        this.#refreshBenefitSummary(row);
+        this.#closeBenefitEditor(row);
+        this._editingBenefits.delete(row.dataset.id);
+        ui.notifications.info("Benefit updated in the editor. Save Settings to persist.");
+      } catch (error) { ui.notifications.warn(error.message); }
+    }
   }
 
   #rowAction(button) {
@@ -404,8 +540,12 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     const action = button.dataset.rowAction;
     const list = row.parentElement;
     const type = row.dataset.configRow;
+    if (["cancel-new", "save-new", "edit-benefit", "cancel-benefit", "save-benefit"].includes(action) && type === "benefit") {
+      return this.#benefitAction(button, row, action);
+    }
     if (action === "remove-delivery-item") {
       button.closest("[data-delivery-document]")?.remove();
+      this.#syncBenefitDuration(row);
       return;
     }
     if (action === "up" && row.previousElementSibling) list.insertBefore(row, row.previousElementSibling);
@@ -518,10 +658,24 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
   }
 
   #deliveryDocumentRow(doc) {
-    return `<div class="pr-delivery-doc" data-delivery-document data-kind="${htmlEscape(doc.kind)}" data-uuid="${htmlEscape(doc.uuid)}"><i class="fa-solid ${doc.kind === "ActiveEffect" ? "fa-wand-magic-sparkles" : "fa-box"}"></i><span>${htmlEscape(doc.name)} <small>(${htmlEscape(doc.kind)})</small></span><button type="button" data-row-action="remove-delivery-item" data-tooltip="Remove reward source"><i class="fa-solid fa-xmark"></i></button></div>`;
+    const actions = RewardSourceAnalyzer.normalizeActions(doc);
+    const isEffect = doc.kind === "ActiveEffect";
+    const grant = actions.grant ? "checked" : "";
+    const apply = actions.applyEffect ? "checked" : "";
+    const effectUuid = doc.effectUuid ?? "";
+    return `<div class="pr-delivery-doc" data-delivery-document data-kind="${htmlEscape(doc.kind)}" data-uuid="${htmlEscape(doc.uuid)}"
+      data-name="${htmlEscape(doc.name)}" data-item-type="${htmlEscape(doc.itemType ?? "")}" data-advancement="${doc.hasAdvancements ? "true" : "false"}">
+      <div class="pr-delivery-doc-title"><i class="fa-solid ${isEffect ? "fa-wand-magic-sparkles" : "fa-box"}"></i>
+      <span><strong>${htmlEscape(doc.name)}</strong> <small data-doc-analysis>${htmlEscape(isEffect ? "ActiveEffect" : (doc.itemType || "Item — analyzing…"))}</small></span>
+      <button type="button" data-row-action="remove-delivery-item" data-tooltip="Remove reward source"><i class="fa-solid fa-xmark"></i></button></div>
+      <div class="pr-delivery-actions">${isEffect ? "" : `<label><input name="deliveryGrant" type="checkbox" ${grant}> Grant ${doc.itemType === "spell" ? "Spell" : "Item / Feature"}</label>`}
+      <label><input name="deliveryApply" type="checkbox" ${apply} ${isEffect ? "disabled" : ""}> Apply Effect</label></div>
+      ${isEffect ? "" : `<label class="pr-effect-picker">Effect to apply<select name="deliveryEffectUuid" data-selected-effect="${htmlEscape(effectUuid)}"><option value="${htmlEscape(effectUuid)}">${effectUuid ? "Loading selected effect…" : "Analyze source first"}</option></select></label>`}
+      <small data-doc-warning></small>
+    </div>`;
   }
 
-  #benefitRow(row) {
+  #benefitRow(row, { creating = false } = {}) {
     const d = RewardDeliveryService.normalize(row.delivery);
     const sel = (value, current) => value === current ? "selected" : "";
     const documents = d.documents.map(doc => this.#deliveryDocumentRow(doc)).join("");
@@ -529,16 +683,86 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
     const unit = units.find(([,size]) => d.seconds && d.seconds % size === 0)?.[0] ?? "days";
     const multiplier = units.find(([name]) => name === unit)[1];
     const amount = d.seconds ? d.seconds / multiplier : 2;
-    return `<article class="pr-config-row pr-benefit-row" data-config-row="benefit" data-id="${htmlEscape(row.id)}" data-virtual="${row.virtual ? "true" : "false"}">
-      <div class="pr-benefit-fields"><label>Name<input name="benefitName" value="${htmlEscape(row.name)}" maxlength="80" required></label><label class="pr-grow">Description<input name="benefitDescription" value="${htmlEscape(row.description)}" maxlength="260" required></label><label class="pr-points-field">Cost<input name="benefitCost" type="number" min="1" step="1" value="${Math.max(1, Number(row.cost) || 1)}" required></label><div class="pr-row-actions"><button type="button" data-row-action="up" data-tooltip="Move up"><i class="fa-solid fa-arrow-up"></i></button><button type="button" data-row-action="down" data-tooltip="Move down"><i class="fa-solid fa-arrow-down"></i></button><button type="button" data-row-action="delete" data-tooltip="Delete benefit"><i class="fa-solid fa-trash"></i></button></div></div>
-      <div class="pr-delivery-editor"><strong><i class="fa-solid fa-box-open"></i> Reward Delivery (optional)</strong><p>Drag one or more Items / Features / Active Effects from the World or Compendiums. Leave empty to keep informational redemption.</p>
+    const summary = creating ? "Create New Benefit" : htmlEscape(row.name || "Unnamed Benefit");
+    return `<article class="pr-config-row pr-benefit-row ${creating ? "pr-benefit-open" : ""}" data-config-row="benefit" data-id="${htmlEscape(row.id)}" data-virtual="${row.virtual ? "true" : "false"}">
+      <div class="pr-benefit-summary"><span class="pr-benefit-title"><strong data-benefit-summary-name>${summary}</strong><small data-benefit-summary-cost>${Math.max(1, Number(row.cost) || 1)} points</small></span>
+      <div class="pr-row-actions">${creating ? "" : `<button type="button" data-row-action="edit-benefit"><i class="fa-solid fa-pen"></i> Edit</button><button type="button" data-row-action="up" title="Move up"><i class="fa-solid fa-arrow-up"></i></button><button type="button" data-row-action="down" title="Move down"><i class="fa-solid fa-arrow-down"></i></button><button type="button" data-row-action="delete" title="Delete benefit"><i class="fa-solid fa-trash"></i></button>`}</div></div>
+      <div data-benefit-expanded ${creating ? "" : "hidden"}>
+      <div class="pr-benefit-fields"><label>Name<input name="benefitName" value="${htmlEscape(row.name ?? "")}" maxlength="80" required></label><label class="pr-grow">Description<input name="benefitDescription" value="${htmlEscape(row.description ?? "")}" maxlength="260" required></label><label class="pr-points-field">Cost<input name="benefitCost" type="number" min="1" step="1" value="${Math.max(1, Number(row.cost) || 1)}" required></label></div>
+      <div class="pr-delivery-editor"><strong><i class="fa-solid fa-box-open"></i> Reward Delivery (optional)</strong><p>Drag Items, Spells, Features or Active Effects here. A Spell can be granted to the Spellbook, applied as an Effect, or both.</p>
       <div class="pr-delivery-drop" data-delivery-drop>Drop Item or Active Effect here <small>World / Compendium document</small></div>
       <div class="pr-delivery-documents" data-delivery-documents>${documents}</div>
       <div class="pr-delivery-options"><label>Recipient<select name="deliveryTarget"><option value="self" ${sel("self",d.target)}>Redeeming Character</option><option value="group" ${sel("group",d.target)}>Multiple Actors (GM approves)</option><option value="group-inventory" ${sel("group-inventory",d.target)}>Group Actor Inventory (GM approves)</option></select></label>
       <label>Duration<select name="deliveryDuration"><option value="permanent" ${sel("permanent",d.duration)}>Permanent</option><option value="temporary" ${sel("temporary",d.duration)}>Temporary — in-game time</option></select></label>
       <label>Length<input name="deliveryLength" type="number" min="1" step="1" value="${amount}"></label>
-      <label>Unit<select name="deliveryUnit">${units.map(([name]) => `<option value="${name}" ${sel(name,unit)}>${name[0].toUpperCase()+name.slice(1)}</option>`).join("")}</select></label></div></div>
+      <label>Unit<select name="deliveryUnit">${units.map(([name]) => `<option value="${name}" ${sel(name,unit)}>${name[0].toUpperCase()+name.slice(1)}</option>`).join("")}</select></label></div>
+      <p data-advancement-duration-warning hidden>Native D&D5e Advancements are permanent. To provide a temporary bonus, turn off Grant and select Apply Effect instead.</p></div>
+      <div class="pr-benefit-edit-actions">${creating ? `<button type="button" data-row-action="cancel-new">Cancel</button><button type="button" class="pr-primary" data-row-action="save-new">Save Benefit</button>` : `<button type="button" data-row-action="cancel-benefit">Cancel</button><button type="button" class="pr-primary" data-row-action="save-benefit">Save Changes</button>`}</div>
+      </div>
     </article>`;
+  }
+
+  #syncBenefitDuration(row) {
+    if (!row) return;
+    const forced = Array.from(row.querySelectorAll('[data-delivery-document]')).some(doc =>
+      doc.dataset.advancement === "true" && doc.querySelector('[name="deliveryGrant"]')?.checked);
+    const select = row.querySelector('[name="deliveryDuration"]');
+    if (!select) return;
+    const temporary = select.querySelector('option[value="temporary"]');
+    if (temporary) temporary.disabled = forced;
+    if (forced) select.value = "permanent";
+    const warning = row.querySelector('[data-advancement-duration-warning]');
+    if (warning) warning.hidden = !forced;
+    const enableTime = select.value === "temporary";
+    for (const name of ["deliveryLength", "deliveryUnit"]) {
+      const input = row.querySelector(`[name="${name}"]`);
+      if (input) input.disabled = !enableTime;
+    }
+    for (const doc of row.querySelectorAll('[data-delivery-document]')) {
+      const apply = doc.querySelector('[name="deliveryApply"]');
+      const picker = doc.querySelector('[name="deliveryEffectUuid"]');
+      if (picker) picker.disabled = !apply?.checked;
+    }
+  }
+
+  #syncAllBenefitDurations() {
+    this.element.querySelectorAll('[data-config-row="benefit"]').forEach(row => this.#syncBenefitDuration(row));
+  }
+
+  async #analyzeBenefitDocs(row) {
+    for (const box of row?.querySelectorAll('[data-delivery-document]') ?? []) {
+      const uuid = box.dataset.uuid;
+      try {
+        const document = await fromUuid(uuid);
+        if (!box.isConnected || !document || document.documentName !== box.dataset.kind) throw new Error("Source not available");
+        const inspection = await RewardSourceAnalyzer.analyze(document);
+        box.dataset.itemType = inspection.itemType;
+        box.dataset.advancement = String(inspection.hasAdvancements);
+        const label = box.querySelector('[data-doc-analysis]');
+        if (label) label.textContent = `${document.type || document.documentName}${inspection.hasAdvancements ? " · Native Advancements" : ""}${inspection.effectOptions.length ? ` · ${inspection.effectOptions.length} effect(s)` : ""}`;
+        const warning = box.querySelector('[data-doc-warning]');
+        if (warning) warning.textContent = inspection.hasAdvancements ? "Granting this Feature requires permanent delivery and native choices." : "";
+        const grantLabel = box.querySelector('[name="deliveryGrant"]')?.closest("label");
+        if (grantLabel) grantLabel.lastChild.textContent = inspection.category === "spell" ? " Grant Spell" : inspection.category === "feature" ? " Grant Feature" : " Grant Item";
+        const select = box.querySelector('[name="deliveryEffectUuid"]');
+        const apply = box.querySelector('[name="deliveryApply"]');
+        if (select && apply) {
+          const saved = select.value || select.dataset.selectedEffect || "";
+          select.innerHTML = `<option value="">${inspection.effectOptions.length ? "Select an Active Effect" : "No executable Active Effect found"}</option>` +
+            inspection.effectOptions.map(effect => `<option value="${htmlEscape(effect.uuid)}" ${effect.uuid === saved ? "selected" : ""}>${htmlEscape(effect.name)}</option>`).join("");
+          if (saved && !inspection.effectOptions.some(effect => effect.uuid === saved)) {
+            select.insertAdjacentHTML("beforeend", `<option selected value="${htmlEscape(saved)}">Missing effect — select another</option>`);
+          }
+          apply.disabled = !inspection.effectOptions.length;
+          if (apply.disabled) apply.checked = false;
+          box.querySelector('.pr-effect-picker')?.classList.toggle("pr-effect-picker-disabled", !inspection.effectOptions.length);
+        }
+        this.#syncBenefitDuration(box.closest('[data-config-row="benefit"]'));
+      } catch (error) {
+        const warning = box.querySelector('[data-doc-warning]');
+        if (warning) warning.textContent = `Source unavailable: ${error.message}`;
+      }
+    }
   }
 
   #toggleEligibilityMode() {
@@ -571,7 +795,11 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
       const holder = target.closest('[data-config-row="benefit"]')?.querySelector('[data-delivery-documents]');
       if (!holder) return;
       if (holder.querySelectorAll('[data-delivery-document]').length >= 12) throw new Error("A benefit can contain at most 12 reward elements.");
+      if (Array.from(holder.querySelectorAll('[data-delivery-document]')).some(item => item.dataset.uuid === doc.uuid)) {
+        throw new Error("This source is already attached to the benefit. Choose Grant and/or Apply Effect on that entry.");
+      }
       holder.insertAdjacentHTML("beforeend", this.#deliveryDocumentRow({ uuid: doc.uuid, kind: doc.documentName, name: doc.name }));
+      await this.#analyzeBenefitDocs(holder.closest('[data-config-row="benefit"]'));
     } catch (error) { ui.notifications.warn(error.message || "The reward element could not be added."); }
   }
 
@@ -702,21 +930,14 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
       if (row.dataset.virtual === "true" && title === "Default" && !description && points === 1) return null;
       return { id: row.dataset.virtual === "true" ? randomId("reason") : row.dataset.id || randomId("reason"), title, description, points };
     }).filter(Boolean);
-    const benefits = Array.from(root.querySelectorAll('[data-config-row="benefit"]')).map(row => {
+    // Only completed rows in the persisted list. The separate New Benefit
+    // form is staged until its own Save Benefit action is clicked.
+    const benefits = Array.from(root.querySelectorAll('[data-benefit-list] > [data-config-row="benefit"]')).map(row => {
       const name = String(row.querySelector('[name="benefitName"]')?.value ?? "").trim();
       const description = String(row.querySelector('[name="benefitDescription"]')?.value ?? "").trim();
       const cost = Math.max(1, Math.trunc(Number(row.querySelector('[name="benefitCost"]')?.value) || 1));
       if (row.dataset.virtual === "true" && name === "Default" && description === "Default reward benefit." && cost === 1) return null;
-      const delivery = RewardDeliveryService.normalize({
-        target: row.querySelector('[name="deliveryTarget"]')?.value,
-        duration: row.querySelector('[name="deliveryDuration"]')?.value,
-        seconds: Number(row.querySelector('[name="deliveryLength"]')?.value ?? 2)
-          * ({seconds:1,minutes:60,hours:3600,days:86400}[row.querySelector('[name="deliveryUnit"]')?.value] ?? 86400),
-        documents: Array.from(row.querySelectorAll('[data-delivery-document]')).map(item => ({
-          uuid: item.dataset.uuid, kind: item.dataset.kind,
-          name: item.querySelector("span")?.childNodes?.[0]?.textContent?.trim() || "Reward element"
-        }))
-      });
+      const delivery = this.#readBenefitRow(row).delivery;
       return { id: row.dataset.virtual === "true" ? randomId("benefit") : row.dataset.id || randomId("benefit"), name, description, cost, delivery };
     }).filter(Boolean);
     return {
@@ -766,6 +987,9 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
   async #save(event) {
     event.preventDefault();
     if (this._busy) return;
+    if (this.element.querySelector('[data-benefit-new]:not([hidden])')) {
+      return ui.notifications.warn("Save or Cancel the New Benefit form before saving Settings.");
+    }
     const previous = SettingsService.get();
     const raw = this.#serialize();
     const primaryAssignments = this.#serializePrimaryAssignments();
@@ -775,6 +999,7 @@ export class PointsRewardsSettingsApp extends HandlebarsApplicationMixin(Applica
 
     try {
       this._busy = true;
+      await RewardDeliveryService.validateSources(raw.benefits);
       const primaryChanges = AccountService.primaryAssignmentPreview(primaryAssignments);
       if (primaryChanges.length) {
         const rows = primaryChanges.map(change => `<li><strong>${htmlEscape(change.actorName)}</strong>: ${htmlEscape(change.oldUserName)} → ${htmlEscape(change.newUserName)}</li>`).join("");

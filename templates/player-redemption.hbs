@@ -3,6 +3,12 @@
     <div class="pr-brand"><i class="fa-solid fa-award"></i><div><span class="pr-eyebrow">Polls, Points & Rewards</span><h1>Redeem Benefit</h1><p>Spend points on a benefit configured by your GM.</p></div></div>
   </header>
   <main class="pr-player-redemption-body">
+    {{#if incomplete}}
+    <section class="pr-player-incomplete"><strong><i class="fa-solid fa-clock"></i> Incomplete Redemption</strong>
+      <p>{{incomplete.benefitName}} — {{incomplete.actorName}}. Finish your native D&D5e choices to receive the reward.</p>
+      <button type="button" data-action="continue-redeem"><i class="fa-solid fa-play"></i> Continue Redemption</button>
+    </section>
+    {{/if}}
     {{#if hasActors}}
       <label class="pr-field">Character
         {{#if hasMultipleActors}}

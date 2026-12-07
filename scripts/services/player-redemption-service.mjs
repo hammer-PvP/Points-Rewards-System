@@ -3,6 +3,7 @@ import { AccountService } from "./account-service.mjs";
 import { SettingsService } from "./settings-service.mjs";
 import { PointsNotificationService } from "./points-notification-service.mjs";
 import { RewardDeliveryService } from "./reward-delivery-service.mjs";
+import { NativeAdvancementService } from "./native-advancement-service.mjs";
 import { confirmDialog, htmlEscape, isPrimaryGM, randomId } from "../utils.mjs";
 
 /** Player requests are carried by their own User document, not an unauthenticated socket userId.
@@ -12,6 +13,7 @@ import { confirmDialog, htmlEscape, isPrimaryGM, randomId } from "../utils.mjs";
 export class PlayerRedemptionService {
   static REQUEST_FLAG = "redemptionRequest";
   static RESULT_FLAG = "redemptionResult";
+  static CHOICES_FLAG = "redemptionChoices";
   static #inflight = new Map();
   static #gmQueue = Promise.resolve();
 
@@ -104,6 +106,7 @@ export class PlayerRedemptionService {
           id: result.id,
           ok: result.ok === true,
           pending: result.pending === true,
+          stage: result.stage || "",
           message: typeof result.message === "string" && result.message.trim()
             ? result.message
             : (result.ok === true ? "Benefit redeemed successfully." : "The redemption could not be confirmed."),
@@ -111,7 +114,18 @@ export class PlayerRedemptionService {
         });
       }
     }
-    if (flags[this.REQUEST_FLAG] && isPrimaryGM()) this.#scheduleProcessing(user);
+    if ((flags[this.REQUEST_FLAG] || flags[this.CHOICES_FLAG]) && isPrimaryGM()) this.#scheduleProcessing(user);
+    if (user.id === game.user?.id && changedResult?.id) {
+      const current = user.getFlag(MODULE_ID, this.RESULT_FLAG);
+      if (current?.pending === false && current?.ok === true && !this.#inflight.has(current.id)) {
+        const noticeKey = `${current.id}:completed`;
+        if (this._lastNotice !== noticeKey && this._pendingNoticeId === current.id) {
+          this._lastNotice = noticeKey;
+          this._pendingNoticeId = "";
+          ui.notifications.info(current.message || "Redemption completed.");
+        }
+      }
+    }
   }
 
   static scanPending() {
@@ -120,7 +134,10 @@ export class PlayerRedemptionService {
       if (user.isGM) continue;
       const request = user.getFlag(MODULE_ID, this.REQUEST_FLAG);
       const result = user.getFlag(MODULE_ID, this.RESULT_FLAG);
-      if (request?.id && request.id !== result?.id) this.#scheduleProcessing(user);
+      const choices = user.getFlag(MODULE_ID, this.CHOICES_FLAG);
+      if (request?.id && (request.id !== result?.id ||
+          (result?.pending === true && result.stage === "choices" &&
+           choices?.id === request.id && choices.completed === true))) this.#scheduleProcessing(user);
     }
   }
 
@@ -133,7 +150,9 @@ export class PlayerRedemptionService {
     const request = user.getFlag(MODULE_ID, this.REQUEST_FLAG);
     const previous = user.getFlag(MODULE_ID, this.RESULT_FLAG);
     if (!request?.id || (previous?.id === request.id && previous?.pending !== true)) return;
-    if (previous?.id === request.id && previous?.pending === true) return;
+    if (previous?.id === request.id && previous?.pending === true && previous.stage !== "choices") return;
+    if (previous?.id === request.id && previous?.pending === true && previous.stage === "choices"
+        && user.getFlag(MODULE_ID, this.CHOICES_FLAG)?.id !== request.id) return;
     const result = { id: request.id, ok: false, message: "Redemption was not approved." };
     try {
       // The GM and player can have different system clocks. Requests are
@@ -147,6 +166,21 @@ export class PlayerRedemptionService {
       const cost = Number(benefit.cost);
       if (!Number.isSafeInteger(cost) || cost < 1) throw new Error("The selected benefit has an invalid cost.");
       const sourceId = `player-redemption:${request.id}`;
+      if (!RewardDeliveryService.requiresApproval(benefit) && await RewardDeliveryService.requiresNativeChoice(benefit)) {
+        const choices = user.getFlag(MODULE_ID, this.CHOICES_FLAG);
+        if (previous?.stage !== "choices" || choices?.id !== request.id || choices?.completed !== true) {
+          result.pending = true;
+          result.stage = "choices";
+          result.message = "Choose the native D&D5e Advancement options to finish your reward. No points have been deducted.";
+          await user.setFlag(MODULE_ID, this.RESULT_FLAG, result);
+          return;
+        }
+        const parts = await RewardDeliveryService.nativeSources(benefit);
+        const existing = RewardDeliveryService.findDocuments(sourceId);
+        const missing = parts.filter(part => !existing.some(match =>
+          match.actor.id === actor.id && match.kind === "Item" && match.flag.partId === `${actor.id}:${part.index}:item`));
+        if (missing.length) throw new Error("Advancement choices have not been fully applied to the Actor. Resume the redemption; no points were deducted.");
+      }
       if (RewardDeliveryService.requiresApproval(benefit)) {
         // Player never receives the list, count, or IDs of the GM's available
         // recipients. An explicit GM approval is necessary before ANY debit.
@@ -157,7 +191,8 @@ export class PlayerRedemptionService {
         ui.notifications.info(`${user.name} requests a group reward: ${benefit.name}. Open the GM Manager → Redeem Benefit to approve recipients.`);
         return;
       }
-      const receipt = await RewardDeliveryService.redeem({ actor, benefit, sourceId, requestedByUserId: user.id });
+      const receipt = await RewardDeliveryService.redeem({ actor, benefit, sourceId,
+        requestedByUserId: user.id, allowReview: previous?.stage === "choices" });
       const entry = receipt.entry;
       const remaining = receipt.balance;
       if (!entry) throw new Error("The redemption transaction could not be verified.");
@@ -193,9 +228,58 @@ export class PlayerRedemptionService {
       result.balance = remaining;
     } catch (error) {
       result.message = error?.message || "The GM could not process this redemption.";
+      if (previous?.stage === "choices") {
+        // If native choices already modified the Actor, dropping the pending
+        // request would allow a new ID and a second permanent grant. Keep the
+        // same ID open until the GM can safely finish the ledger transaction.
+        result.pending = true;
+        result.stage = "choices";
+        result.message = `${result.message} The redemption remains incomplete; continue when the GM resolves the problem.`;
+        ui.notifications.warn(`Reward for ${user.name} needs GM attention: ${result.message}`);
+      }
       console.warn(`${MODULE_ID} | Player redemption rejected: ${result.message}`);
     }
     await user.setFlag(MODULE_ID, this.RESULT_FLAG, result);
+  }
+
+  static pendingChoices(user = game.user) {
+    if (!user || user.isGM) return null;
+    const request = user.getFlag(MODULE_ID, this.REQUEST_FLAG);
+    const result = user.getFlag(MODULE_ID, this.RESULT_FLAG);
+    if (request?.id && result?.id === request.id && result.pending === true && result.stage === "choices") {
+      return { request, result };
+    }
+    return null;
+  }
+
+  static async continueChoices() {
+    const pending = this.pendingChoices();
+    if (!pending) throw new Error("There is no incomplete Advancement redemption.");
+    const { request } = pending;
+    const actor = game.actors.get(request.actorId);
+    if (!this.canRedeemActor(actor)) throw new Error("This character is no longer eligible to complete the reward.");
+    const benefit = SettingsService.get().benefits.find(row => row.id === request.benefitId);
+    if (!benefit) throw new Error("This reward is no longer available.");
+    const sourceId = `player-redemption:${request.id}`;
+    const parts = await RewardDeliveryService.nativeSources(benefit);
+    if (!parts.length) throw new Error("No native choices remain in this benefit; ask the GM to review it.");
+    for (const part of parts) {
+      const progress = await NativeAdvancementService.grant({
+        actor, source: part.source, key: sourceId,
+        partId: `${actor.id}:${part.index}:item`
+      });
+      if (!progress.completed) {
+        this._pendingNoticeId = request.id;
+        return { completed: false, cancelled: true };
+      }
+    }
+    // This is an untrusted player signal. GM still checks flags on the actual
+    // Actor's delivered Items and commits ledger only if all parts exist.
+    this._pendingNoticeId = request.id;
+    await game.user.setFlag(MODULE_ID, this.CHOICES_FLAG, {
+      id: request.id, completed: true, updateId: randomId("choice-complete")
+    });
+    return { completed: true, awaitingGM: true };
   }
 
   static pendingGroupRequests() {
@@ -237,7 +321,7 @@ export class PlayerRedemptionService {
       throw new Error("Select Group Actors for a group inventory reward.");
     }
     const receipt = await RewardDeliveryService.redeem({ actor, benefit, sourceId: `player-redemption:${request.id}`,
-      recipients, requestedByUserId: user.id });
+      recipients, requestedByUserId: user.id, nativeByGM: true });
     const entry = receipt.entry;
     const alreadyPosted = Array.from(game.messages).some(message => message.getFlag(MODULE_ID, "playerRedemption")?.transactionId === entry.id);
     if (!alreadyPosted) {

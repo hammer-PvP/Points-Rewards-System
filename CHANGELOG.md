@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.1 — Reward Editor, Analyzer & Resumable Redemption
+
+**Source baseline:** rebuilt from the supplied v0.6.0 package; this v0.7.1 distribution includes Eligibility 2.0 and the Reward Delivery features introduced conceptually in v0.7.0, without requiring v0.7.0 as an intermediate update.
+
+### Fixed
+
+- Unified benefit rendering for pre-existing/configured/preset-imported rewards and new rows. Existing benefits now expose complete Reward Delivery controls; saving no longer silently erases old delivery metadata due to missing form fields.
+- Added an **Edit** action that expands/collapses the selected benefit in-place; **Save Changes** stages edits, **Cancel** restores the snapshot.
+- Replaced the old bottom-append-on-click behavior with a separate, immediately visible **New Benefit** form. **Save Benefit** appends to the bottom only after validation; Cancel discards the draft.
+- Reworked Spell Item handling: independent **Grant Spell** and **Apply Effect** actions, explicit Active Effect picker, source validation and no automatic spell grant when the GM wants only Bless's buff.
+- Detected native Advancements in D&D5e Items and blocked temporary Grant; completed permanent grants through the system's native AdvancementManager rather than simple Item copy.
+- Introduced a contextual **Continue Redemption** path for player-initiated native choices interrupted before completion, while preserving the same request key and no extra debit. Native Advancement grants are never automatically reversed by Refund.
+
+### Preserved
+
+- Eligibility 2.0 manual/Group Actor/folder modes, GM approval for group targets, private Chat, World-time expiry for ordinary Items/effects, ledger idempotency, transfer, Polls and all original v0.6.0 presets/Journals.
+- Foundry compatibility declaration minimum 13 / verified 14; no arbitrary maximum and no automatic deployment to GitHub.
+
+### QA
+
+- Syntax validation of all production ES modules; controlled mocks for permanent Items, Bless effect-only/both modes, expiry, idempotent redemption, native advancement gating and manual-review refunds. Browser-emulated interactive settings flow exercised with mocked Foundry APIs. **Not yet homologated live in Foundry V14/D&D5e 6.x.**
+
 ## 0.7.0 — Eligibility 2.0 & Reward Delivery
 
 ### Added

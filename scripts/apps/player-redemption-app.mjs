@@ -48,7 +48,14 @@ export class PlayerRedemptionApp extends HandlebarsApplicationMixin(ApplicationV
       hasActors: Boolean(actors.length), hasMultipleActors: actors.length > 1,
       benefits: benefits.map(benefit => ({ ...benefit, selected: benefit.id === this.benefitId })),
       hasBenefits: Boolean(benefits.length), allowNegativeBalance: SettingsService.get().allowNegativeBalance,
-      hideRedemption: this.hideRedemption === true
+      hideRedemption: this.hideRedemption === true,
+      incomplete: (() => {
+        const pending = PlayerRedemptionService.pendingChoices();
+        if (!pending) return null;
+        const pendingActor = game.actors.get(pending.request.actorId);
+        const pendingBenefit = SettingsService.get().benefits.find(row => row.id === pending.request.benefitId);
+        return { actorName: pendingActor?.name ?? "Character", benefitName: pendingBenefit?.name ?? "Reward" };
+      })()
     };
   }
 
@@ -68,6 +75,7 @@ export class PlayerRedemptionApp extends HandlebarsApplicationMixin(ApplicationV
     });
     root.querySelector('[data-action="cancel"]')?.addEventListener("click", () => void this.close());
     root.querySelector('[data-action="confirm-redeem"]')?.addEventListener("click", event => void this.#redeem(event));
+    root.querySelector('[data-action="continue-redeem"]')?.addEventListener("click", event => void this.#continueChoices(event));
     this.#updatePreview();
   }
 
@@ -139,7 +147,12 @@ export class PlayerRedemptionApp extends HandlebarsApplicationMixin(ApplicationV
         await this.close();
       } else if (result?.pending === true) {
         ui.notifications.warn(message);
-        await this.close();
+        if (result.stage === "choices") {
+          // Unlock the request UI before launching the native D&D5e choice
+          // window. #continueChoices guards against an active operation.
+          this._busy = false;
+          await this.#continueChoices();
+        } else await this.close();
       } else {
         ui.notifications.error(message);
         await this.render({ force: true });
@@ -149,6 +162,22 @@ export class PlayerRedemptionApp extends HandlebarsApplicationMixin(ApplicationV
     } finally {
       this._busy = false;
       if (this.rendered) this.#updatePreview();
+    }
+  }
+
+  async #continueChoices(event = null) {
+    event?.preventDefault();
+    if (this._busy) return;
+    try {
+      this._busy = true;
+      const result = await PlayerRedemptionService.continueChoices();
+      if (result.completed) ui.notifications.info("Choices applied. The GM is confirming the redemption and points.");
+      else ui.notifications.warn("Reward choices were interrupted. Use Continue Redemption to resume without paying again.");
+    } catch (error) {
+      ui.notifications.error(error.message || "The native Advancement could not be completed.", { permanent: true });
+    } finally {
+      this._busy = false;
+      if (this.rendered) await this.render({ force: true });
     }
   }
 

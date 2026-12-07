@@ -26,20 +26,45 @@ By default the import option **Create Player Journals** is checked; uncheck it t
 
 Every generated guide is **Observer (read-only) for all players**; GMs can edit its content. Existing folders and documents are reused by their parent/identity rather than duplicated. Reimport **preserves the original Journal pages by default**; the optional **Update existing Player Journals** checkbox explicitly permits replacing their text. Journal guides list the earning and redemption catalog, show the Player Redemption sidebar/sheet workflow, and explain private redemption and GM Refund. Optional 1's **Encontro Fortuito / Fortuitous Encounter** is summarized within the 260-character benefit limit; the Journal contains expanded narrative guidance. The module records the transaction but does not automate D&D-specific mechanics.
 
-## Reward Delivery (v0.7.0)
+## Eligibility 2.0 and Reward Delivery (v0.7.1)
 
-Every existing **Redeem Benefit** remains informational unless the GM deliberately attaches reward documents. In **Settings → Redeem Benefits → Reward Delivery**, a GM may drag **Items**, including weapons, potions, scrolls, Features/Feats and Epic Boons, or **Active Effects** from the World or a legitimately installed Compendium. Up to twelve source documents can be attached to one reward. The module stores their UUID references, *not* copyrighted game content. The actual source documents must remain accessible when redeemed.
+This release was rebuilt starting from the supplied original **v0.6.0 ZIP**. It integrates the Eligibility 2.0/Reward Delivery expansion and the v0.7.1 corrective editor/Advancement workflow; **no v0.7.0 installation is required**. Existing v0.6.0 World data, accounts, ledger, presets and Journals remain compatible. Legacy benefits are informational until a GM attaches a delivery.
 
-- **Permanent**: copy to the recipient Actor's Items or Active Effects with no automatic expiration. Consumable use is still handled by the game system.
-- **Temporary**: configure a number of seconds/minutes/hours/in-game days. The embedded copy is identified with a module flag and automatically removed when the World time reaches the expiry; it is checked again on startup when an active GM is present. This applies to Items, Features and Active Effects, not only buffs. It does not use computer wall-clock time. Effects also get compatible native time duration fields.
-- **Recipients**: *Redeeming Character* delivers directly; *Multiple Actors (GM approves)* opens a private GM-only recipient checklist; *Group Actor Inventory (GM approves)* selects the Group Actor(s) receiving Items. The player sees no recipient list or secret NPC names. Group requests persist on the requester's User until the GM approves or rejects them. Points are debited only on approval; rejection does not cost points.
-- **Refund and audit**: redemptions still use the existing immutable point ledger and GM-only Chat Refund. Document deliveries have a separate GM-only status log; tagged copies are identifiable for expiration or refund cleanup. If a delivered document was modified, moved or cannot be removed safely, the GM receives a review warning rather than having a same-name Item deleted accidentally. Consumed Items remain consumed. Incomplete deliveries attempt rollback without point debit; cases requiring manual intervention are recorded for GM review.
+### Redeem Benefits editor
 
-**D&D5e integration is optional:** adding a Feature copies the Item to the Actor, but does *not* run its entire Advancement workflow; dragging a Spell Item does *not* cast the spell. To apply a Bless buff directly, associate an **Active Effect** whose changes are configured for the active system. Other systems may use generic Foundry embedded Items and Active Effects when their document schemas support them.
+- **Edit** expands the selected benefit **in its existing position**, with the same complete fields for manually configured, preset-imported and newly created benefits. **Save Changes** collapses the editor and stages that row's data; **Cancel** discards changes to that row. As before, **Save Settings** persists the entire Settings window.
+- **New Benefit** opens a **separate creation form at the top**. It does not add anything to the benefits list until **Save Benefit**, which appends the new benefit **to the end of the list**. New-form Cancel discards the draft.
+- The old Handlebars benefit-only Name/Description/Cost template is removed. All entries use one canonical renderer and one serializer, preventing the loss of Reward Delivery fields when saving existing or imported presets.
+- The GM can move, delete, and reorder benefits. Import/Export All and benefit-specific JSON preserve the new source action settings; older JSON files continue to load.
 
-### Testing notes
+### Document analyzer and independent delivery options
 
-Foundry V13 remains the minimum. The module declares Foundry V14 generation compatibility (`verified: "14"`). New Reward Delivery requires practical QA against the installed D&D5e version and other system schemas; automatic test mocks do not replace a live GM + Player trial. Test permanent Items, temporary Items (including World time advancement and reload), Effect applications, Group approvals, Refund, and Item consumption before deploying reward automation to a live campaign.
+Drop existing World or Compendium **Items or Active Effects** into Reward Delivery. Each source is inspected for its document class, D&D5e `Item.type`, embedded Active Effects, explicitly linked Activity effects and `system.advancement` entries; no spell effect is inferred from description text. Up to 12 document sources are supported per benefit.
+
+| Source | Available behavior |
+|---|---|
+| Weapon, armor, potion, scroll or other ordinary Item | **Grant Item**: normal inventory copy, permanent or temporary; the game system handles the Item's uses, Activities and consumption |
+| Spell (e.g., Bless) | Independent **Grant Spell** and **Apply Effect** checkboxes, including both if explicitly chosen |
+| Direct Active Effect | **Apply Effect**: a copy of the effect is placed directly on the target Actor, without adding a Spell |
+| Feat, Feature or Epic Boon with native D&D5e Advancements | **Permanent Grant** via native AdvancementManager and its choice UI; temporary grant is blocked. **Apply Effect only** is available when a valid real effect exists |
+
+**Grant Spell** puts a copy in the Spellbook; it does not cast, trigger Activities or consume a slot during redemption. **Apply Effect** creates the chosen Active Effect directly on each approved recipient; it does **not** add the Spell Item to the Spellbook or simulate a cast. If an Item has no selectable valid effect, Apply Effect is unavailable. Item sources may reference one of their actual embedded/Activity-linked Active Effects. GM-configured time applies to delivered Items and effects, but native D&D5e special expiry conditions on effects may also apply and must be checked live.
+
+**Permanent and temporary:** one benefit-level duration for all selected sources. For temporary awards choose seconds/minutes/hours/in-game days, measured against Foundry World time, not real time. A tagged copy expires and is removed only by its own unique reward ID; the service checks World time changes and on the primary GM's startup. Consumables remain consumable and are not made infinitely reusable by a permanent award. Native Advancements cannot be time-limited because changes to ability scores, proficiencies and granted items must not be reversed by guessing.
+
+### Player choices and multiple recipients
+
+- For self-targeted rewards with native D&D5e Advancements, the request starts in the existing Redeem window. The owning player completes the native AdvancementManager UI locally. The GM validates the resulting marked Item before any points are finally debited. If interrupted or cancelled, the existing Redeem window shows **Continue Redemption**, only while an incomplete native choice request exists.
+- Native Advancement changes are permanent. A GM Refund **does not automatically remove or reverse them**, because attribute/trait choices may affect other character data. Such cases remain marked for GM review.
+- Non-Advancement Item/Effect redemptions use the GM-mediated transaction path with idempotent keys. A collective award uses **GM-only recipients**, including optional NPCs; the requesting player cannot view GM-owned hidden Actors. For native Advancement within collective rewards, the **GM completes the native choices for selected targets** during approval.
+- A request cancelled before native completion has no final debit; a completion/ledger failure after native choices is a **GM-review case**, not an automatic attribute rollback. Player balance and source eligibility are revalidated by the primary GM before transaction commitment.
+- Pending requests are held on User flags, not a new permanent rewards menu. No background execution or unsupported extension-specific feat automation is included.
+
+### Compatibility, testing and limitations
+
+`module.json`: `minimum: "13"`, `verified: "14"`. Version 14 verification is a manifest declaration; the last build-specific live Foundry + D&D5e 6.x validation remains necessary. The **native AdvancementManager** and the available Active Effect definitions are specific to the active D&D5e version; if the system cannot provide a real native choice flow or a valid effect, the module refuses to fake the result. A player must be able to access a feat's source document to complete choices; otherwise GM intervention is needed. Other game systems retain the generic Item/ActiveEffect path without claiming D&D5e Advancement support.
+
+For acceptance testing: import a preset and Edit an existing benefit; create and Cancel a new benefit; save New and verify it appends; drag Bless and test **Apply Effect only** versus **Grant Spell only** on a character that already knows Bless; verify attack/save changes in actual rolls; deliver a permanent Potion; expire a temporary Sword after two game days; approve a GM-only collective delivery; grant a feat with ASI and cancel/resume its native choice dialog; test refunds, exported JSON, World restart and two-client GM/Player authorizations. Automated mocked-service and browser-UI tests cannot substitute for live Foundry verification.
 
 ## Optional private player redemptions
 
