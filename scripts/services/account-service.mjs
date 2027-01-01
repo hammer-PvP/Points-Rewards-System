@@ -168,6 +168,10 @@ export class AccountService {
   }
 
   static async rememberParticipation(actor) {
+    return WorldStoreService.exclusive(() => this.#rememberParticipation(actor));
+  }
+
+  static async #rememberParticipation(actor) {
     if (!actor || !game.user?.isGM) return;
     const state = WorldStoreService.get();
     const before = this.#findSubaccountByActorId(state, actor.id);
@@ -223,6 +227,10 @@ export class AccountService {
   }
 
   static async ensureConfiguredPrimaryUsers(config = SettingsService.get()) {
+    return WorldStoreService.exclusive(() => this.#ensureConfiguredPrimaryUsers(config));
+  }
+
+  static async #ensureConfiguredPrimaryUsers(config = SettingsService.get()) {
     if (!game.user?.isGM) return { changed: false, assigned: 0, pending: 0 };
     const state = WorldStoreService.get();
     let changed = false;
@@ -312,6 +320,10 @@ export class AccountService {
   }
 
   static async applyPrimaryAssignments(assignments = {}) {
+    return WorldStoreService.exclusive(() => this.#applyPrimaryAssignments(assignments));
+  }
+
+  static async #applyPrimaryAssignments(assignments = {}) {
     if (!game.user?.isGM) throw new Error("Only a GM can change Primary User assignments.");
     const state = WorldStoreService.get();
     const changes = [];
@@ -341,7 +353,7 @@ export class AccountService {
     }
 
     if (changes.length) {
-      await WorldStoreService.save(state);
+      await WorldStoreService.save(state, { onOverwritten: () => this.#warnOverwritten("Primary User assignments") });
       Hooks.callAll(`${MODULE_ID}.primaryUsersChanged`, { changes });
     }
     return changes;
@@ -455,7 +467,11 @@ export class AccountService {
     return { container: found.sub.account, userAccount: found.userAccount, sub: found.sub };
   }
 
-  static async commit(actor, {
+  static async commit(actor, options = {}) {
+    return WorldStoreService.exclusive(() => this.#commit(actor, options));
+  }
+
+  static async #commit(actor, {
     delta,
     type = "award",
     title = "Point adjustment",
@@ -504,10 +520,34 @@ export class AccountService {
     account.balance = after;
     account.ledger.push(entry);
     if (account.ledger.length > 500) account.ledger = account.ledger.slice(-500);
-    const saved = await WorldStoreService.save(state);
+    const saved = await WorldStoreService.save(state, { onOverwritten: () => this.#restoreEntry(actor, entry, method) });
     const refreshed = this.accountForActor(actor, method);
     Hooks.callAll(`${MODULE_ID}.pointsChanged`, { actor, target: this.targetFor(actor, method), account: refreshed, entry, worldRevision: saved.revision });
     return { skipped: false, account: refreshed, target: this.targetFor(actor, method), entry };
+  }
+
+  /** Put back a committed entry that another GM's simultaneous save removed. Safe to repeat. */
+  static #restoreEntry(actor, entry, method) {
+    void WorldStoreService.exclusive(async () => {
+      const state = WorldStoreService.get();
+      const resolved = this.#containerForActor(state, actor, method, { create: true });
+      if (!resolved) throw new Error(`Could not resolve a point account for ${actor.name}.`);
+      const account = resolved.container;
+      if (account.ledger.some(row => row.id === entry.id || (entry.sourceId && row.sourceId === entry.sourceId))) return;
+      const restored = { ...entry, before: account.balance, after: account.balance + entry.delta };
+      account.balance = restored.after;
+      account.ledger.push(restored);
+      if (account.ledger.length > 500) account.ledger = account.ledger.slice(-500);
+      const saved = await WorldStoreService.save(state, { onOverwritten: () => this.#restoreEntry(actor, entry, method) });
+      Hooks.callAll(`${MODULE_ID}.pointsChanged`, { actor, target: this.targetFor(actor, method), account: this.accountForActor(actor, method), entry: restored, worldRevision: saved.revision });
+    }).catch(error => {
+      console.error(`${MODULE_ID} | A point entry overwritten by another GM could not be restored.`, error);
+      ui.notifications.error(`${entry.title}: ${entry.delta} point(s) for ${actor.name} were overwritten by another GM and could not be restored. Check the ledger.`, { permanent: true });
+    });
+  }
+
+  static #warnOverwritten(label) {
+    ui.notifications.error(`Another GM saved point data at the same moment, so this change was not kept: ${label}. Review it and repeat if needed.`, { permanent: true });
   }
 
   static async reverse(actor, entry, method = SettingsService.get().pointMethod) {
@@ -572,6 +612,10 @@ export class AccountService {
   }
 
   static async migrate(fromMethod, toMethod) {
+    return WorldStoreService.exclusive(() => this.#migrate(fromMethod, toMethod));
+  }
+
+  static async #migrate(fromMethod, toMethod) {
     if (!game.user?.isGM || fromMethod === toMethod) return;
     const state = WorldStoreService.get();
     const now = Date.now();
@@ -624,11 +668,15 @@ export class AccountService {
         for (const sub of subs) sub.account = emptyLedgerAccount();
       }
     }
-    await WorldStoreService.save(state);
+    await WorldStoreService.save(state, { onOverwritten: () => this.#warnOverwritten("Point Method conversion") });
     Hooks.callAll(`${MODULE_ID}.methodMigrated`, { fromMethod, toMethod });
   }
 
   static async migrateLegacyFlags() {
+    return WorldStoreService.exclusive(() => this.#migrateLegacyFlags());
+  }
+
+  static async #migrateLegacyFlags() {
     if (!game.user?.isGM) return { imported: false, reason: "not-gm" };
     const state = WorldStoreService.get();
     if (state.migrations?.legacyFlagsImported) return { imported: false, reason: "already-imported" };
@@ -795,6 +843,10 @@ export class AccountService {
   }
 
   static async transferAll(sourceKey, destinationKey, method = SettingsService.get().pointMethod) {
+    return WorldStoreService.exclusive(() => this.#transferAll(sourceKey, destinationKey, method));
+  }
+
+  static async #transferAll(sourceKey, destinationKey, method = SettingsService.get().pointMethod) {
     if (!game.user?.isGM) throw new Error("Only a GM can transfer point balances.");
     if (!sourceKey || !destinationKey || sourceKey === destinationKey) throw new Error("Choose two different point accounts.");
     const state = WorldStoreService.get();
@@ -853,7 +905,7 @@ export class AccountService {
       }
     }
 
-    await WorldStoreService.save(state);
+    await WorldStoreService.save(state, { onOverwritten: () => this.#warnOverwritten(`transfer of ${amount} point(s) from ${sourceName} to ${destinationName}`) });
     Hooks.callAll(`${MODULE_ID}.pointsChanged`, { actor: destination.actor ?? null, account: foundry.utils.deepClone(destination.account), entry: destination.account.ledger.at(-1) });
     return { transferId, amount, sourceName, destinationName, destinationBalance: destination.account.balance, sourceOrphan, cleaned: sourceOrphan };
   }

@@ -199,6 +199,7 @@ Players can see their current balance and the latest **10 point movements**.
 
 - D&D5e character sheets receive icon-only Points access using the module's `fa-award` icon.
 - The D&D5e integration keeps the module's Points surface separate from the system's native tab controller so opening Points does not replace or invalidate native sheet tabs.
+- **Tidy 5e Sheets** character sheets receive a **Points & Rewards** tab registered through Tidy's public API, with the same balance, recent movements and Redeem Benefit button. If the tab selection was customized in Tidy, add the new tab there; **Points & Rewards** in the sheet's header menu opens the ledger either way. Tidy is optional.
 - Other systems use a safe fallback on genuine Actor sheets that opens the same ledger view; unrelated applications and child dialogs are never decorated.
 - The ledger shows positive/negative movements, reasons, dates, and debt state.
 
@@ -294,6 +295,7 @@ The Settings application currently covers:
 - Foundry VTT: targeted for **v13 and v14**.
 - Poll, point, account, reward, transfer, and recovery core logic is system-agnostic.
 - D&D5e receives the initial dedicated character-sheet Points integration.
+- Tidy 5e Sheets (optional): character sheets, through its `tidy5e-sheet.ready` API.
 
 ## Support
 

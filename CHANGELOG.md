@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.0 — Tidy 5e Sheets & Reliability
+
+### Added
+
+- **Tidy 5e Sheets** compatibility: character sheets receive a Points & Rewards tab through Tidy's public API, plus an entry in the sheet's header menu. Tidy remains optional.
+
+### Fixed
+
+- Simultaneous point changes no longer overwrite each other. Changes on one client run in turn; if another GM's client saves at the same moment, the overwritten point entry is restored automatically. Overwritten transfers, conversions and Primary User changes are reported to the GM instead.
+- A Chat or account error while finalizing a poll no longer locks polling. An interrupted poll can be completed with **Finish Poll**, including polls already stuck from v0.7.1, without awarding points twice. Awards that fail are listed to the GM.
+- Deleting or changing a benefit with a pending request no longer blocks the player. The GM can dismiss requests that can no longer be completed.
+- A finished redemption no longer keeps an earlier "pending" marker, which could block the player after completing native Advancement choices.
+- Public ballots now show voter names in the Chat result.
+- A ballot received during a reward delivery no longer erases the delivery record. Temporary rewards also expire from their own data if the record is missing.
+- On Foundry v14, delivered Active Effects use the duration configured in the benefit (or permanent) instead of also keeping the source effect's original duration.
+- The Points tab on the default D&D5e sheet stays open when the sheet re-renders.
+
+### QA
+
+- Syntax validation and simulated Foundry tests only. **Not yet verified in a live Foundry World.**
+
 ## 0.7.1 — Reward Editor, Analyzer & Resumable Redemption
 
 **Source baseline:** rebuilt from the supplied v0.6.0 package; this v0.7.1 distribution includes Eligibility 2.0 and the Reward Delivery features introduced conceptually in v0.7.0, without requiring v0.7.0 as an intermediate update.

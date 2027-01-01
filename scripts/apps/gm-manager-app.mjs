@@ -434,7 +434,7 @@ export class GMManagerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const user = game.users.get(userId);
     const request = user.getFlag(MODULE_ID, PlayerRedemptionService.REQUEST_FLAG);
     const benefit = SettingsService.get().benefits.find(row => row.id === request.benefitId);
-    if (!benefit) return ui.notifications.error("Benefit no longer exists.");
+    if (!benefit && !reject) return ui.notifications.error("Benefit no longer exists.");
     let recipientIds = [];
     if (reject) {
       const confirmed = await confirmDialog({ title: "Reject Group Reward?", content: `<p>Reject ${htmlEscape(info.benefitName)} requested by ${htmlEscape(info.actorName)}? No points will be deducted.</p>`, yes: "Reject" });

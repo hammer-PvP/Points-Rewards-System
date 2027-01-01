@@ -78,6 +78,31 @@ function normalizeLedgerAccount(raw) {
 
 export class WorldStoreService {
   static INTEGRITY_ALGORITHM = "FNV-1A-32";
+  static #queue = Promise.resolve();
+  static #recentWrites = [];
+
+  /** Serialize one whole read-change-save cycle on this client. Jobs must not nest. */
+  static exclusive(job) {
+    const run = this.#queue.then(job, job);
+    this.#queue = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * World settings are last-write-wins. If another GM's client saved the same
+   * revision, this client's change is gone from the stored state: run its recovery.
+   */
+  static detectOverwrittenWrites() {
+    if (!game.user?.isGM || !this.#recentWrites.length) return;
+    const raw = game.settings.get(MODULE_ID, "worldState");
+    const revision = Math.trunc(Number(raw?.revision) || 0);
+    const hash = String(raw?.integrity?.hash || "");
+    const lost = this.#recentWrites.filter(write => revision <= write.revision && hash !== write.hash
+      && raw?.updatedBy !== game.user.id);
+    if (!lost.length) return;
+    this.#recentWrites = this.#recentWrites.filter(write => !lost.includes(write));
+    for (const write of lost) write.onOverwritten?.();
+  }
 
   static raw() {
     const raw = game.settings.get(MODULE_ID, "worldState");
@@ -160,7 +185,7 @@ export class WorldStoreService {
     return { ok: expected === actual, missing: false, expected, actual, legacy: !isCurrent, algorithm: storedAlgorithm || "LEGACY" };
   }
 
-  static async save(nextState, { backup = true } = {}) {
+  static async save(nextState, { backup = true, onOverwritten = null } = {}) {
     if (!game.user?.isGM) throw new Error("Only a GM can write Polls, Points & Rewards world data.");
     const rawCurrent = this.raw();
     const currentCheck = await this.verify(rawCurrent);
@@ -176,6 +201,9 @@ export class WorldStoreService {
     state.integrity = { algorithm: this.INTEGRITY_ALGORITHM, hash: "" };
     state.integrity.hash = this.fingerprint(state);
     if (backup) await game.settings.set(MODULE_ID, "worldStateBackup", rawCurrent);
+    // Registered before the write, because another GM's update can arrive while it is pending.
+    this.#recentWrites.push({ revision: state.revision, hash: state.integrity.hash, onOverwritten });
+    this.#recentWrites = this.#recentWrites.slice(-50);
     await game.settings.set(MODULE_ID, "worldState", state);
     const rereadRaw = this.raw();
     const check = await this.verify(rereadRaw);
@@ -185,6 +213,10 @@ export class WorldStoreService {
 
   static async initialize() {
     if (!game.user?.isGM) return { ok: true, skipped: true };
+    return this.exclusive(() => this.#initialize());
+  }
+
+  static async #initialize() {
     const raw = this.raw();
     const check = await this.verify(raw);
     if (!check.ok) {

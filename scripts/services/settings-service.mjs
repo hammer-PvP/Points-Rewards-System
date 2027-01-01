@@ -17,6 +17,8 @@ import {
 } from "../constants.mjs";
 
 export class SettingsService {
+  static #runtimeQueue = Promise.resolve();
+
   static register() {
     game.settings.register(MODULE_ID, "config", {
       scope: "world",
@@ -56,6 +58,22 @@ export class SettingsService {
 
   static runtime() {
     return foundry.utils.mergeObject(defaultRuntime(), game.settings.get(MODULE_ID, "runtime") ?? {}, { inplace: false });
+  }
+
+  /**
+   * Change the shared runtime record. Polls and reward deliveries live in the same
+   * setting, so every writer reads, changes and saves it in turn. Jobs must not nest.
+   * The callback may return false to skip the save.
+   */
+  static updateRuntime(change) {
+    const job = async () => {
+      const runtime = this.runtime();
+      if (await change(runtime) === false) return runtime;
+      return this.setRuntime(runtime);
+    };
+    const run = this.#runtimeQueue.then(job, job);
+    this.#runtimeQueue = run.catch(() => {});
+    return run;
   }
 
   static async setRuntime(runtime) {

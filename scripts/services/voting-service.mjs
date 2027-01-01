@@ -85,8 +85,10 @@ export class VotingService {
       status: "open"
     };
 
-    runtime.activeVote = session;
-    await SettingsService.setRuntime(runtime);
+    await SettingsService.updateRuntime(latest => {
+      if (latest.activeVote) throw new Error("A poll is already open.");
+      latest.activeVote = session;
+    });
     game.socket.emit(this.SOCKET, { type: "vote-open", sessionId: session.id });
     Hooks.callAll(`${MODULE_ID}.voteUpdated`, session);
     return session;
@@ -180,6 +182,7 @@ export class VotingService {
   static async cancel() {
     if (!game.user?.isGM) throw new Error("Only a GM can cancel a poll.");
     const session = this.active();
+    if (session?.status === "finalizing") throw new Error("This poll was interrupted while finalizing and may already have awarded points. Click Finish Poll to complete it.");
     if (!session || session.status !== "open") throw new Error("There is no open poll to cancel.");
     const submitted = Object.keys(session.ballots ?? {}).length;
     const accepted = await confirmDialog({
@@ -196,24 +199,26 @@ export class VotingService {
     this.#cancellingSessionId = session.id;
     try {
       await this.#ballotWriteQueue;
-      const runtime = SettingsService.runtime();
-      const current = this.#normalizeSession(runtime.activeVote);
-      if (!current || current.id !== session.id || current.status !== "open") {
-        throw new Error("The poll changed while the cancellation was being confirmed. Nothing was cancelled.");
-      }
-      const record = {
-        sessionId: current.id,
-        status: "cancelled",
-        profileId: current.profileId,
-        profileName: current.profileName,
-        startedAt: current.createdAt,
-        cancelledAt: Date.now(),
-        cancelledBy: game.user.id,
-        submittedBallots: Object.keys(current.ballots ?? {}).length
-      };
-      runtime.cancelledSessions = [...(runtime.cancelledSessions ?? []), record].slice(-100);
-      runtime.activeVote = null;
-      await SettingsService.setRuntime(runtime);
+      let current = null;
+      let record = null;
+      await SettingsService.updateRuntime(runtime => {
+        current = this.#normalizeSession(runtime.activeVote);
+        if (!current || current.id !== session.id || current.status !== "open") {
+          throw new Error("The poll changed while the cancellation was being confirmed. Nothing was cancelled.");
+        }
+        record = {
+          sessionId: current.id,
+          status: "cancelled",
+          profileId: current.profileId,
+          profileName: current.profileName,
+          startedAt: current.createdAt,
+          cancelledAt: Date.now(),
+          cancelledBy: game.user.id,
+          submittedBallots: Object.keys(current.ballots ?? {}).length
+        };
+        runtime.cancelledSessions = [...(runtime.cancelledSessions ?? []), record].slice(-100);
+        runtime.activeVote = null;
+      });
       game.socket.emit(this.SOCKET, { type: "vote-cancelled", sessionId: current.id });
       Hooks.callAll(`${MODULE_ID}.voteUpdated`, null);
       try {
@@ -235,6 +240,13 @@ export class VotingService {
   static async requestClose() {
     if (!game.user.isGM) return null;
     const session = this.active();
+    if (session?.status === "finalizing") {
+      // Resume an interrupted finalization with the tie choices already made.
+      const settled = this.#settledTieChoices(session);
+      const results = this.results(session).map(row => row.needsTieBreak && settled[row.question.id]
+        ? { ...row, winnerValueIds: [settled[row.question.id]], needsTieBreak: false } : row);
+      return { session, results, ties: results.filter(row => row.needsTieBreak) };
+    }
     if (!session || session.status !== "open") throw new Error("There is no open poll.");
     const submitted = Object.keys(session.ballots ?? {}).length;
     const total = session.eligibleUserIds.length;
@@ -254,54 +266,92 @@ export class VotingService {
 
   static async finalize(tieChoices = {}) {
     if (!game.user.isGM) throw new Error("Only a GM can finalize a poll.");
-    const runtime = SettingsService.runtime();
-    const session = this.#normalizeSession(runtime.activeVote);
-    if (!session || session.status !== "open") throw new Error("There is no open poll to finalize.");
-    if (runtime.finalizedSessionIds.includes(session.id)) {
-      runtime.activeVote = null;
-      await SettingsService.setRuntime(runtime);
-      return [];
-    }
-
-    session.status = "finalizing";
-    runtime.activeVote = session;
-    await SettingsService.setRuntime(runtime);
-
-    const resolved = this.results(session).map(row => {
-      if (!row.needsTieBreak) return row;
-      const winnerValueId = String(tieChoices[row.question.id] ?? "");
-      if (!winnerValueId || !row.tied.some(choice => choice.valueId === winnerValueId)) {
-        throw new Error(`Resolve the tie for ${row.question.title} before finalizing.`);
+    let session = null;
+    let resolved = [];
+    await SettingsService.updateRuntime(runtime => {
+      const current = this.#normalizeSession(runtime.activeVote);
+      if (!current || !["open", "finalizing"].includes(current.status)) throw new Error("There is no open poll to finalize.");
+      if (runtime.finalizedSessionIds.includes(current.id)) {
+        runtime.activeVote = null;
+        return;
       }
-      return { ...row, winnerValueIds: [winnerValueId], needsTieBreak: false };
+      // A resumed finalization keeps its first tie choices; awards are idempotent per winner.
+      const choices = { ...tieChoices, ...this.#settledTieChoices(current) };
+      resolved = this.results(current).map(row => {
+        if (!row.needsTieBreak) return row;
+        const winnerValueId = String(choices[row.question.id] ?? "");
+        if (!winnerValueId || !row.tied.some(choice => choice.valueId === winnerValueId)) {
+          throw new Error(`Resolve the tie for ${row.question.title} before finalizing.`);
+        }
+        return { ...row, winnerValueIds: [winnerValueId], needsTieBreak: false };
+      });
+      current.status = "finalizing";
+      current.tieChoices = choices;
+      runtime.activeVote = current;
+      session = current;
     });
+    if (!session) return [];
+    const failures = [];
 
     for (const row of resolved) {
       if (row.question.voteType !== VOTE_TYPES.ACTOR || row.question.points <= 0) continue;
       for (const actorId of row.winnerValueIds) {
         const actor = game.actors.get(actorId);
         if (!actor) continue;
-        await AccountService.commit(actor, {
-          delta: row.question.points,
-          type: "voting",
-          title: row.question.title,
-          description: `Poll winner in “${session.profileName}” with ${row.top} vote(s).`,
-          sourceId: `poll:${session.id}:${row.question.id}:${actorId}`,
-          batchId: session.id
-        });
+        try {
+          await AccountService.commit(actor, {
+            delta: row.question.points,
+            type: "voting",
+            title: row.question.title,
+            description: `Poll winner in “${session.profileName}” with ${row.top} vote(s).`,
+            sourceId: this.#awardSourceId(session, row.question.id, actorId),
+            batchId: session.id
+          });
+        } catch (error) {
+          // One account that cannot be credited must not lock the whole poll.
+          console.error(`${MODULE_ID} | Poll award failed for ${actor.name}.`, error);
+          failures.push({ key: `${row.question.id}:${actorId}`, label: `${actor.name}: +${row.question.points} (${row.question.title}) — ${error.message}` });
+        }
       }
     }
 
-    if (SettingsService.get().postVotingResultsToChat) {
-      await ChatMessage.create({ content: this.#chatResults(session, resolved) });
+    await SettingsService.updateRuntime(runtime => {
+      if (runtime.activeVote?.id === session.id) runtime.activeVote = null;
+      runtime.finalizedSessionIds.push(session.id);
+    });
+    if (failures.length) {
+      ui.notifications.error(`Poll finalized, but these points were not awarded. Use Give Points: ${failures.map(row => row.label).join("; ")}`, { permanent: true });
     }
-
-    runtime.activeVote = null;
-    runtime.finalizedSessionIds.push(session.id);
-    await SettingsService.setRuntime(runtime);
+    if (SettingsService.get().postVotingResultsToChat) {
+      try {
+        await ChatMessage.create({ content: this.#chatResults(session, resolved, new Set(failures.map(row => row.key))) });
+      } catch (chatError) {
+        console.error(`${MODULE_ID} | Poll was finalized but its Chat result could not be published.`, chatError);
+        ui.notifications.warn("Poll finalized and points awarded, but the result could not be posted to Chat.", { permanent: true });
+      }
+    }
     game.socket.emit(this.SOCKET, { type: "vote-closed", sessionId: session.id });
     Hooks.callAll(`${MODULE_ID}.voteUpdated`, null);
     return resolved;
+  }
+
+  static #awardSourceId(session, questionId, actorId) {
+    return `poll:${session.id}:${questionId}:${actorId}`;
+  }
+
+  /** Tie results already decided by an interrupted finalization, saved or found in the ledger. */
+  static #settledTieChoices(session) {
+    if (session?.status !== "finalizing") return {};
+    const choices = { ...(session.tieChoices ?? {}) };
+    for (const row of this.results(session)) {
+      if (!row.needsTieBreak || choices[row.question.id] || row.question.voteType !== VOTE_TYPES.ACTOR) continue;
+      const awarded = row.tied.find(choice => {
+        const actor = game.actors.get(choice.valueId);
+        return actor && AccountService.ledger(actor).some(entry => entry.sourceId === this.#awardSourceId(session, row.question.id, choice.valueId));
+      });
+      if (awarded) choices[row.question.id] = awarded.valueId;
+    }
+    return choices;
   }
 
   static async remindPending() {
@@ -363,7 +413,7 @@ export class VotingService {
     return clean;
   }
 
-  static #chatResults(session, resolved) {
+  static #chatResults(session, resolved, failedAwards = new Set()) {
     const publicBallots = session.ballotVisibility === BALLOT_VISIBILITY.PUBLIC;
     const ballotDetails = this.ballotDetails(session);
     const votersByQuestionChoice = new Map();
@@ -379,8 +429,8 @@ export class VotingService {
       const winnerSet = new Set(row.winnerValueIds);
       const choices = row.rows.map(choice => {
         const winner = winnerSet.has(choice.valueId);
-        const voters = publicBallots ? votersByQuestionChoice.get(`${row.question.id}\u0000${choice.name}`) ?? [] : [];
-        const awarded = winner && row.question.voteType === VOTE_TYPES.ACTOR && row.question.points > 0
+        const voters = publicBallots ? votersByQuestionChoice.get(`${row.question.id}\u0000${choice.valueId}`) ?? [] : [];
+        const awarded = winner && !failedAwards.has(`${row.question.id}:${choice.valueId}`) && row.question.voteType === VOTE_TYPES.ACTOR && row.question.points > 0
           ? ` <span class="pr-chat-points">+${row.question.points} points</span>`
           : "";
         const voterLine = publicBallots && voters.length
@@ -414,22 +464,21 @@ export class VotingService {
     // submitted ballot that reaches the queue after cancellation is rejected.
     const process = async () => {
       if (this.#cancellingSessionId === payload.sessionId) return;
-      const runtime = SettingsService.runtime();
-      const session = this.#normalizeSession(runtime.activeVote);
-      if (!session || session.id !== payload.sessionId || session.status !== "open") return;
       const userId = String(payload.userId ?? "");
-      if (!session.eligibleUserIds.includes(userId) || session.ballots?.[userId]) return;
-
-      let selections;
-      try {
-        selections = this.#validateSelections(session, userId, payload.selections ?? {});
-      } catch (_error) {
-        return;
-      }
-      session.ballots ??= {};
-      session.ballots[userId] = selections;
-      runtime.activeVote = session;
-      await SettingsService.setRuntime(runtime);
+      let session = null;
+      await SettingsService.updateRuntime(runtime => {
+        const current = this.#normalizeSession(runtime.activeVote);
+        if (!current || current.id !== payload.sessionId || current.status !== "open") return false;
+        if (!current.eligibleUserIds.includes(userId) || current.ballots?.[userId]) return false;
+        let selections;
+        try { selections = this.#validateSelections(current, userId, payload.selections ?? {}); }
+        catch (_error) { return false; }
+        current.ballots ??= {};
+        current.ballots[userId] = selections;
+        runtime.activeVote = current;
+        session = current;
+      });
+      if (!session) return;
       Hooks.callAll(`${MODULE_ID}.voteUpdated`, session);
       game.socket.emit(this.SOCKET, { type: "vote-accepted", sessionId: session.id, userId });
     };

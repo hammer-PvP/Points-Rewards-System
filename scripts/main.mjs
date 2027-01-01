@@ -10,6 +10,7 @@ import { PlayerRedemptionApp } from "./apps/player-redemption-app.mjs";
 import { PlayerRedemptionService } from "./services/player-redemption-service.mjs";
 import { RewardDeliveryService } from "./services/reward-delivery-service.mjs";
 import { SupportCreatorApp } from "./apps/support-creator-app.mjs";
+import { registerTidy5eIntegration, isTidySheet } from "./integrations/tidy5e.mjs";
 import { asRoot, hasModuleData, htmlEscape, isActorDirectoryApp } from "./utils.mjs";
 
 Hooks.once("init", () => {
@@ -34,6 +35,8 @@ Hooks.once("init", () => {
     restricted: true
   });
 });
+
+registerTidy5eIntegration({ shouldShowPoints, pointsPanelContent, bindPointsPanel });
 
 Hooks.once("ready", async () => {
   VotingService.registerSocket();
@@ -74,7 +77,8 @@ Hooks.on("getHeaderControlsApplicationV2", (app, controls) => {
   if (!isActorSheetV2Application(app)) return;
   const actor = actorFromApp(app);
   if (!actor || !shouldShowPoints(actor)) return;
-  if (game.system.id === "dnd5e" && actor.type === "character") return;
+  // Tidy has its own Points tab, but a customized tab selection can hide it: keep the menu entry.
+  if (game.system.id === "dnd5e" && actor.type === "character" && !isTidySheet(app)) return;
   if (controls.some(control => control?.action === "pointsRewardsOpenLedger")) return;
   controls.push({
     action: "pointsRewardsOpenLedger",
@@ -104,7 +108,9 @@ Hooks.on(`${MODULE_ID}.groupRewardPending`, () => {
 });
 
 Hooks.on("updateSetting", setting => {
-  if (setting?.key === `${MODULE_ID}.worldState`) refreshVisiblePointSurfaces();
+  if (setting?.key !== `${MODULE_ID}.worldState`) return;
+  WorldStoreService.detectOverwrittenWrites();
+  refreshVisiblePointSurfaces();
 });
 
 Hooks.on(`${MODULE_ID}.pointsChanged`, ({ actor }) => {
@@ -202,12 +208,12 @@ function shouldShowPoints(actor) {
 }
 
 function decorateActorSheet(app, element) {
-  if (!isActorSheetApplication(app)) return;
+  if (!isActorSheetApplication(app) || isTidySheet(app)) return;
   const actor = actorFromApp(app);
   const root = asRoot(element, app);
   if (!actor || !root || !shouldShowPoints(actor)) return;
   if (game.system.id === "dnd5e" && actor.type === "character") {
-    const inserted = injectDnd5ePointsTab(actor, root);
+    const inserted = injectDnd5ePointsTab(app, actor, root);
     if (inserted) return;
   }
 
@@ -235,11 +241,33 @@ function injectSheetFallback(actor, root) {
   header.append(button);
 }
 
-function injectDnd5ePointsTab(actor, root) {
+/** Sheets currently showing Points, so a re-render (HP, items...) returns to the same view. */
+const sheetsShowingPoints = new WeakSet();
+
+function nativeSheetPanels(root, group) {
+  return Array.from(root.querySelectorAll(".tab[data-tab]"))
+    .filter(panel => !panel.classList.contains("pr-sheet-points-panel") && (!panel.dataset.group || panel.dataset.group === group));
+}
+
+function showDnd5ePoints(app, root) {
+  const button = root.querySelector('[data-pr-sheet-tab="true"]');
+  const panel = root.querySelector(".pr-sheet-points-panel");
+  if (!button || !panel) return;
+  for (const candidate of nativeSheetPanels(root, button.dataset.prTabGroup)) candidate.classList.add("pr-native-tab-suppressed");
+  button.parentElement.querySelectorAll("[data-tab].active").forEach(candidate => candidate.classList.remove("active"));
+  button.classList.add("active");
+  panel.hidden = false;
+  panel.classList.add("active");
+  root.classList.add("pr-points-sheet-mode");
+  sheetsShowingPoints.add(app);
+}
+
+function injectDnd5ePointsTab(app, actor, root) {
   const existingButton = root.querySelector('[data-pr-sheet-tab="true"]');
   const existingPanel = root.querySelector(`.pr-sheet-points-panel[data-actor-id="${cssEscape(actor.id)}"]`);
   if (existingButton && existingPanel) {
-    refreshDnd5ePanel(actor, root);
+    refreshPointsPanel(existingPanel, actor);
+    if (sheetsShowingPoints.has(app)) showDnd5ePoints(app, root);
     return true;
   }
   existingButton?.remove();
@@ -253,16 +281,16 @@ function injectDnd5ePointsTab(actor, root) {
   if (!nav) return false;
   const sample = nav.querySelector("[data-tab]");
   const group = sample?.dataset?.group ?? "primary";
-  const nativePanels = Array.from(root.querySelectorAll(".tab[data-tab]"))
-    .filter(panel => !panel.classList.contains("pr-sheet-points-panel") && (!panel.dataset.group || panel.dataset.group === group));
-  const samplePanel = nativePanels[0] ?? root.querySelector(".tab[data-tab]");
+  const samplePanel = nativeSheetPanels(root, group)[0] ?? root.querySelector(".tab[data-tab]");
   if (!samplePanel?.parentElement) return false;
 
   const tag = ["A", "BUTTON"].includes(sample.tagName) ? sample.tagName.toLowerCase() : "button";
   const button = document.createElement(tag);
   if (tag === "button") button.type = "button";
   button.className = `${sample.className || "item"} pr-sheet-tab-button`;
+  button.classList.remove("active");
   button.dataset.prSheetTab = "true";
+  button.dataset.prTabGroup = group;
   button.dataset.tooltip = "Points & Rewards";
   button.setAttribute("aria-label", "Points & Rewards");
   button.innerHTML = '<i class="fa-solid fa-award" inert aria-hidden="true"></i>';
@@ -273,16 +301,12 @@ function injectDnd5ePointsTab(actor, root) {
   panel.dataset.actorId = actor.id;
   panel.hidden = true;
   samplePanel.parentElement.append(panel);
-  refreshDnd5ePanel(actor, root);
-  panel.addEventListener("click", event => {
-    const redeemButton = event.target.closest?.('[data-action="open-player-redeem"]');
-    if (!redeemButton) return;
-    event.preventDefault();
-    PlayerRedemptionApp.open(actor);
-  });
+  refreshPointsPanel(panel, actor);
+  bindPointsPanel(panel, actor);
 
   const leavePoints = () => {
-    for (const candidate of nativePanels) candidate.classList.remove("pr-native-tab-suppressed");
+    sheetsShowingPoints.delete(app);
+    for (const candidate of root.querySelectorAll(".pr-native-tab-suppressed")) candidate.classList.remove("pr-native-tab-suppressed");
     panel.hidden = true;
     panel.classList.remove("active");
     button.classList.remove("active");
@@ -292,26 +316,35 @@ function injectDnd5ePointsTab(actor, root) {
   button.addEventListener("click", event => {
     event.preventDefault();
     event.stopPropagation();
-    for (const candidate of nativePanels) candidate.classList.add("pr-native-tab-suppressed");
-    nav.querySelectorAll("[data-tab].active").forEach(candidate => candidate.classList.remove("active"));
-    refreshDnd5ePanel(actor, root);
-    button.classList.add("active");
-    panel.hidden = false;
-    panel.classList.add("active");
-    root.classList.add("pr-points-sheet-mode");
+    refreshPointsPanel(panel, actor);
+    showDnd5ePoints(app, root);
   });
 
   nav.addEventListener("click", event => {
     const target = event.target.closest?.("[data-tab]");
-    if (!target) return;
+    if (!target || !sheetsShowingPoints.has(app)) return;
     leavePoints();
+    // Foundry ignores a click on the tab it still considers current, so restore its highlight here.
+    target.classList.add("active");
   }, true);
+  if (sheetsShowingPoints.has(app)) showDnd5ePoints(app, root);
   return true;
 }
 
-function refreshDnd5ePanel(actor, root) {
-  const panel = root.querySelector(`.pr-sheet-points-panel[data-actor-id="${cssEscape(actor.id)}"]`);
-  if (!panel) return;
+function bindPointsPanel(panel, actor) {
+  panel.addEventListener("click", event => {
+    const redeemButton = event.target.closest?.('[data-action="open-player-redeem"]');
+    if (!redeemButton) return;
+    event.preventDefault();
+    PlayerRedemptionApp.open(actor);
+  });
+}
+
+function refreshPointsPanel(panel, actor) {
+  panel.innerHTML = pointsPanelContent(actor);
+}
+
+function pointsPanelContent(actor) {
   const config = SettingsService.get();
   const target = AccountService.targetFor(actor, config.pointMethod);
   const account = AccountService.accountForActor(actor, config.pointMethod);
@@ -326,7 +359,7 @@ function refreshDnd5ePanel(actor, root) {
   const shared = config.pointMethod === "account" ? `<span class="pr-sheet-shared"><i class="fa-solid fa-users"></i> Shared account: ${htmlEscape(target?.name ?? "Unassigned User")}</span>` : "";
   const redeem = !game.user.isGM && PlayerRedemptionService.canRedeemActor(actor)
     ? '<div class="pr-sheet-redeem-action"><button type="button" data-action="open-player-redeem"><i class="fa-solid fa-gift"></i> Redeem Benefit</button></div>' : "";
-  panel.innerHTML = `<div class="pr-sheet-points-content"><header><div><h2>Points</h2>${shared}</div><div class="pr-sheet-balance ${account.balance < 0 ? "debt" : ""}">${account.balance}<small>PTS</small></div></header>${debt}${redeem}<section><h3>Recent Activity <small>Last 10 movements</small></h3>${rows}</section></div>`;
+  return `<div class="pr-sheet-points-content"><header><div><h2>Points</h2>${shared}</div><div class="pr-sheet-balance ${account.balance < 0 ? "debt" : ""}">${account.balance}<small>PTS</small></div></header>${debt}${redeem}<section><h3>Recent Activity <small>Last 10 movements</small></h3>${rows}</section></div>`;
 }
 
 function refreshVisiblePointSurfaces(actor = null) {
@@ -335,8 +368,7 @@ function refreshVisiblePointSurfaces(actor = null) {
     const panelActor = game.actors.get(panel.dataset.actorId);
     if (!panelActor) continue;
     if (actor && panelActor.id !== actor.id && SettingsService.get().pointMethod !== "account") continue;
-    const root = panel.closest(".window-app, .application, .actor.sheet") ?? panel.parentElement?.parentElement ?? document;
-    refreshDnd5ePanel(panelActor, root);
+    refreshPointsPanel(panel, panelActor);
   }
   if (GMManagerApp.current?.rendered && !GMManagerApp.current._busy) void GMManagerApp.current.render({ force: true });
 }

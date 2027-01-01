@@ -117,9 +117,9 @@
         <h3><i class="fa-solid fa-shield-halved"></i> Pending Group Reward Approvals — GM Only</h3>
         <p>Players cannot see the possible recipients. No points have been deducted yet.</p>
         {{#each pendingGroupRewards}}
-          <div class="pr-pending-group-row"><span><strong>{{actorName}}</strong> ({{userName}}) requested <strong>{{benefitName}}</strong> — {{cost}} Points</span>
-            <div><button type="button" data-action="reject-group-reward" data-user-id="{{userId}}" data-request-id="{{id}}">Reject</button>
-            <button type="button" class="pr-primary" data-action="approve-group-reward" data-user-id="{{userId}}" data-request-id="{{id}}">Select Recipients &amp; Approve</button></div>
+          <div class="pr-pending-group-row"><span><strong>{{actorName}}</strong> ({{userName}}) requested <strong>{{benefitName}}</strong>{{#if invalid}} — this request can no longer be completed; dismiss it to let the player redeem again{{else}} — {{cost}} Points{{/if}}</span>
+            <div><button type="button" data-action="reject-group-reward" data-user-id="{{userId}}" data-request-id="{{id}}">{{#if invalid}}Dismiss{{else}}Reject{{/if}}</button>
+            {{#unless invalid}}<button type="button" class="pr-primary" data-action="approve-group-reward" data-user-id="{{userId}}" data-request-id="{{id}}">Select Recipients &amp; Approve</button>{{/unless}}</div>
           </div>
         {{/each}}
       </div>

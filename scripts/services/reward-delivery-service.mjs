@@ -120,18 +120,35 @@ export class RewardDeliveryService {
     return matches;
   }
 
+  /**
+   * Replace the source's own duration. Foundry v14 stores value/units/expiry and a
+   * separate start record; v13 stores seconds and startTime. Null means permanent.
+   */
+  static #applyDuration(data, seconds, now) {
+    if (Number(game.release?.generation) >= 14) {
+      data.duration = { value: seconds, units: "seconds", expiry: null };
+      // The copy starts now, not at the combat or time saved on the source.
+      data.start = { combat: null, combatant: null, initiative: null, round: null, turn: null, time: now };
+      return;
+    }
+    data.duration = {
+      ...(data.duration ?? {}), startTime: seconds === null ? null : now, seconds,
+      rounds: null, turns: null
+    };
+  }
+
   static #runtimeRecord(key) {
     return SettingsService.runtime().rewardDeliveries.find(row => row.key === key) ?? null;
   }
 
   static async #saveRecord(record) {
-    const runtime = SettingsService.runtime();
-    const rows = runtime.rewardDeliveries ?? [];
-    const index = rows.findIndex(row => row.key === record.key);
-    if (index >= 0) rows[index] = record;
-    else rows.push(record);
-    runtime.rewardDeliveries = rows.slice(-1000);
-    await SettingsService.setRuntime(runtime);
+    await SettingsService.updateRuntime(runtime => {
+      const rows = runtime.rewardDeliveries ?? [];
+      const index = rows.findIndex(row => row.key === record.key);
+      if (index >= 0) rows[index] = record;
+      else rows.push(record);
+      runtime.rewardDeliveries = rows.slice(-1000);
+    });
   }
 
   static listHistory() {
@@ -244,14 +261,7 @@ export class RewardDeliveryService {
             delete data._id; delete data.id; delete data.folder;
             data.disabled = false;
             data.transfer = false;
-            if (expiresAt !== null) data.duration = {
-              ...(data.duration ?? {}), startTime: now, seconds: delivery.seconds,
-              rounds: null, turns: null
-            };
-            else data.duration = {
-              ...(data.duration ?? {}), startTime: null, seconds: null,
-              rounds: null, turns: null
-            };
+            this.#applyDuration(data, expiresAt === null ? null : delivery.seconds, now);
             data.flags = { ...(data.flags ?? {}), [MODULE_ID]: {
               ...(data.flags?.[MODULE_ID] ?? {}), rewardDelivery: {
                 key: sourceId, partId, sourceUuid: effectSource.uuid,
@@ -342,6 +352,15 @@ export class RewardDeliveryService {
     return this.removeDelivered(key, { allowModified: false });
   }
 
+  /** Returns a problem to report, or an empty string. The system may remove an expired effect first. */
+  static async #deleteExpired(actor, kind, doc) {
+    try { await actor.deleteEmbeddedDocuments(kind, [doc.id]); }
+    catch (error) {
+      if (this.#actorDocument(actor, kind, doc.id)) return `${doc.name}: ${error.message}`;
+    }
+    return "";
+  }
+
   static async sweepExpired() {
     if (!game.user?.isGM || this.#sweeping) return;
     // Only the primary active GM handles automatic removals.
@@ -357,8 +376,8 @@ export class RewardDeliveryService {
         for (const { actor, doc, kind, flag } of matches) {
           if (flag.createdForActorId !== actor.id) { issues.push(`${doc.name}: moved to another Actor`); continue; }
           if (!Number.isFinite(Number(flag.expiresAt)) || now < flag.expiresAt) continue;
-          try { await actor.deleteEmbeddedDocuments(kind, [doc.id]); }
-          catch (error) { issues.push(`${doc.name}: ${error.message}`); }
+          const issue = await this.#deleteExpired(actor, kind, doc);
+          if (issue) issues.push(issue);
         }
         const current = this.#runtimeRecord(row.key);
         if (current) {
@@ -366,6 +385,19 @@ export class RewardDeliveryService {
           await this.#saveRecord(current);
         }
         if (issues.length) console.warn(`${MODULE_ID} | Expiration needs GM review`, issues);
+      }
+      // The delivered copy carries its own expiry, so a missing or reviewed
+      // delivery record can never leave a temporary reward on the Actor forever.
+      for (const actor of game.actors ?? []) {
+        for (const [kind, collection] of [["Item", actor.items], ["ActiveEffect", actor.effects]]) {
+          for (const doc of Array.from(collection ?? [])) {
+            const flag = doc.getFlag?.(MODULE_ID, "rewardDelivery");
+            if (!flag?.key || typeof flag.expiresAt !== "number" || now < flag.expiresAt) continue;
+            if (flag.createdForActorId !== actor.id) continue;
+            const issue = await this.#deleteExpired(actor, kind, doc);
+            if (issue) console.warn(`${MODULE_ID} | Expiration needs GM review`, issue);
+          }
+        }
       }
     } finally { this.#sweeping = false; }
   }
